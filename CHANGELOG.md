@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.5](https://github.com/csmarshall/gluetun-monitor/compare/v2.7.4...v2.7.5) (2026-11-30)
+
+
+### Fixed
+
+* **deps:** rebuild on updated python:3.14-slim base (sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f) ([2636bc3](https://github.com/csmarshall/gluetun-monitor/commit/2636bc32e5292358b2a1e7d55a59b5dcf0026752))
+* **deps:** rebuild on updated python:3.14-slim base (sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604) ([2c0115b](https://github.com/csmarshall/gluetun-monitor/commit/2c0115ba3fa5a25caecba4bb4f3ac1f843f8687c))
+
+
+### Dependencies
+
+* bump mypy from 2.4.0 to 2.4.1 ([#205](https://github.com/csmarshall/gluetun-monitor/issues/205)) ([be496c7](https://github.com/csmarshall/gluetun-monitor/commit/be496c7c63521c237a9dc8de14502103934e4d96))
+* bump pytest from 9.1.1 to 9.2.0 ([#202](https://github.com/csmarshall/gluetun-monitor/issues/202)) ([856e295](https://github.com/csmarshall/gluetun-monitor/commit/856e2951b4b9cd65253a54afa7859d55eb92e2ee))
+* bump ruff from 0.17.2 to 0.17.3 ([#203](https://github.com/csmarshall/gluetun-monitor/issues/203)) ([eec672a](https://github.com/csmarshall/gluetun-monitor/commit/eec672ae35b3dbdff1a5d947f6d91a9b49341812))
+* bump ruff from 0.17.3 to 0.17.4 ([#207](https://github.com/csmarshall/gluetun-monitor/issues/207)) ([7b1e6a6](https://github.com/csmarshall/gluetun-monitor/commit/7b1e6a6a2f1f8bba083555f1b6e22b6dfac07001))
+* bump ruff from 0.17.4 to 0.17.5 ([#209](https://github.com/csmarshall/gluetun-monitor/issues/209)) ([3ad6cc6](https://github.com/csmarshall/gluetun-monitor/commit/3ad6cc6a44ec4ab831c84089477ac45f40f98608))
+* bump ruff from 0.17.5 to 0.17.6 ([#211](https://github.com/csmarshall/gluetun-monitor/issues/211)) ([ad86151](https://github.com/csmarshall/gluetun-monitor/commit/ad86151707eddc715609273d1daceb9bb26d7079))
+
+
+### CI / tooling
+
+* bump docker/login-action from 4.7.0 to 4.8.0 ([#206](https://github.com/csmarshall/gluetun-monitor/issues/206)) ([3ae2345](https://github.com/csmarshall/gluetun-monitor/commit/3ae2345e2660ee4c01d755208284fd898b78359b))
+
 ## [2.7.4](https://github.com/csmarshall/gluetun-monitor/compare/v2.7.3...v2.7.4) (2026-11-02)
 
 
