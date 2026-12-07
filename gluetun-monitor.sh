@@ -409,7 +409,7 @@ restart_dependent_containers() {
     for container in "${containers[@]}"; do
         container=$(trim "$container")  # Trim whitespace
 
-        if docker ps -a --format '{{.Names}}' | grep -q "^${container}$"; then
+        if grep -q "^${container}$" < <(docker ps -a --format '{{.Names}}'); then
             log "INFO" "Restarting $container..."
             docker restart "$container"
 
@@ -417,7 +417,7 @@ restart_dependent_containers() {
             sleep 2
 
             # Check if it started
-            if docker ps --format '{{.Names}}' | grep -q "^${container}$"; then
+            if grep -q "^${container}$" < <(docker ps --format '{{.Names}}'); then
                 log "INFO" "$container restarted successfully"
             else
                 log "ERROR" "$container failed to restart"
@@ -474,7 +474,7 @@ check_prerequisites() {
     fi
 
     # Check if gluetun container exists
-    if ! docker ps -a --format '{{.Names}}' | grep -q "^${GLUETUN_CONTAINER}$"; then
+    if ! grep -q "^${GLUETUN_CONTAINER}$" < <(docker ps -a --format '{{.Names}}'); then
         log "ERROR" "Gluetun container '$GLUETUN_CONTAINER' not found"
         exit 1
     fi
@@ -519,7 +519,7 @@ main() {
         log "CHECK" "Start"
 
         # Check if gluetun is running
-        if ! docker ps --format '{{.Names}}' | grep -q "^${GLUETUN_CONTAINER}$"; then
+        if ! grep -q "^${GLUETUN_CONTAINER}$" < <(docker ps --format '{{.Names}}'); then
             log "ERROR" "Gluetun container is not running!"
             log "CHECK" "End - Sleeping ${CHECK_INTERVAL}s"
             sleep "$CHECK_INTERVAL"
