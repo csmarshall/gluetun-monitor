@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.6](https://github.com/csmarshall/gluetun-monitor/compare/v2.7.5...v2.7.6) (2026-12-07)
+
+
+### Dependencies
+
+* bump apprise from 1.13.1 to 2.3.0 ([#213](https://github.com/csmarshall/gluetun-monitor/issues/213)) ([764b0dc](https://github.com/csmarshall/gluetun-monitor/commit/764b0dc0a246a8694d327698a44ed0760ca33713))
+
+
+### CI / tooling
+
+* fix SC2337 grep -q pipe races in the legacy script ([#215](https://github.com/csmarshall/gluetun-monitor/issues/215)) ([0a1b3e9](https://github.com/csmarshall/gluetun-monitor/commit/0a1b3e97e6a85d92d41b7d9dd1e6ce6d0308b87a))
+
 ## [2.7.5](https://github.com/csmarshall/gluetun-monitor/compare/v2.7.4...v2.7.5) (2026-11-30)
 
 
