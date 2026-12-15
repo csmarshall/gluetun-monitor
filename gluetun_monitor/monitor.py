@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .alert_state import AlertState
-from .app_checks import AppCheckRule, load_rules_report
-from .connectivity import SiteResult, probe_site
+from .app_checks import MAX_BODY_BYTES, AppCheckRule, load_rules_report
+from .connectivity import SiteResult, fetch_body, probe_site
 from .dependents import (
     classify_interfaces,
     discover_dependents,
@@ -626,8 +626,28 @@ class Monitor:
                 )
                 continue
             if result.http_code != "N/A" and int(result.http_code) < 400:
-                self.log.debug(f"[{tag}] ok: HTTP {result.http_code} ({rule.spec.url})")
-                continue
+                if rule.match is None:
+                    self.log.debug(f"[{tag}] ok: HTTP {result.http_code} ({rule.spec.url})")
+                    continue
+                # |match= (ADR-0018 amendment): status alone isn't enough, the body
+                # must also contain the operator's regex.
+                body, why = fetch_body(
+                    self.client, name, rule.spec.url, timeout, tries, MAX_BODY_BYTES
+                )
+                if body is None:
+                    self.log.warn(
+                        f"[{tag}] could not fetch body ({why}) for {rule.spec.url} "
+                        f"— skipping, not counted"
+                    )
+                    continue
+                if rule.match.search(body) is not None:
+                    self.log.debug(
+                        f"[{tag}] ok: HTTP {result.http_code}, body matched ({rule.spec.url})"
+                    )
+                    continue
+                detail = f"HTTP {result.http_code}, body did not match {rule.match_str!r}"
+                self.log.warn(f"[{tag}] fail: {rule.spec.url} ({detail})")
+                return True, f"{name}: {detail}"
             detail = f"HTTP {result.http_code}" if result.http_code != "N/A" else result.reason
             self.log.warn(f"[{tag}] fail: {rule.spec.url} ({detail})")
             return True, f"{name}: {detail}"

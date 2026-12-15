@@ -156,3 +156,62 @@ def test_load_rules_report_bad_line_does_not_block_good_ones(tmp_path: Path) -> 
     rules, rejected = load_rules_report(conf)
     assert [r.pattern_str for r in rules] == ["^sonarr-.*$", "^radarr-.*$"]
     assert len(rejected) == 1
+
+
+# ----- |match= response-body option (ADR-0018 amendment) -----
+
+QB_MATCH = r'"connection_status":"connected"'
+
+
+def test_parse_line_match_option() -> None:
+    rule, warnings = parse_line(f"^qbittorrent$ http://localhost:8080/api/v2/transfer/info|match={QB_MATCH}")
+    assert warnings == []
+    assert rule is not None
+    assert rule.spec.url == "http://localhost:8080/api/v2/transfer/info"
+    assert rule.match_str == QB_MATCH
+    assert rule.match is not None
+    assert rule.match.search('{"connection_status":"connected","dht_nodes":3}') is not None
+    assert rule.match.search('{"connection_status":"firewalled"}') is None
+
+
+def test_parse_line_without_match_is_unchanged() -> None:
+    rule, _ = parse_line("^x$ https://provider.example|timeout=5")
+    assert rule is not None
+    assert rule.match is None
+    assert rule.match_str is None
+    assert rule.key == "^x$ -> https://provider.example"  # byte-identical to pre-match keys
+
+
+def test_parse_line_match_consumes_rest_of_line_including_pipes() -> None:
+    """A body regex may use '|' alternation, so match= takes everything after it —
+    other options must come BEFORE it."""
+    rule, warnings = parse_line("^x$ https://p.example|timeout=9|failures=3|match=(ok|ready) now")
+    assert warnings == []
+    assert rule is not None
+    assert rule.spec.timeout == 9
+    assert rule.spec.failures == 3
+    assert rule.match_str == "(ok|ready) now"
+
+
+@pytest.mark.parametrize("opt", ["|match=", "|match=   ", "|match=(unclosed"])
+def test_parse_line_bad_match_rejects_the_rule(opt: str) -> None:
+    rule, warnings = parse_line(f"^x$ https://p.example{opt}")
+    assert rule is None
+    assert warnings and "match" in warnings[0]
+
+
+def test_match_changes_the_rule_key() -> None:
+    a, _ = parse_line("^x$ https://p.example|match=a")
+    b, _ = parse_line("^x$ https://p.example|match=b")
+    plain, _ = parse_line("^x$ https://p.example")
+    assert a is not None and b is not None and plain is not None
+    assert len({a.key, b.key, plain.key}) == 3
+
+
+def test_load_rules_report_bad_match_is_reported(tmp_path: Path) -> None:
+    conf = tmp_path / "app-checks.conf"
+    conf.write_text("^x$ https://p.example|match=(oops\n^y$ https://q.example|match=ok  # note\n")
+    rules, rejected = load_rules_report(conf)
+    assert [r.pattern_str for r in rules] == ["^y$"]
+    assert rules[0].match_str == "ok"
+    assert len(rejected) == 1 and "match" in rejected[0][1]

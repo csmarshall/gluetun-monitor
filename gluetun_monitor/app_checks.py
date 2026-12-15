@@ -26,17 +26,29 @@ from pathlib import Path
 
 from .sites import DEFAULT_ROLE, SiteSpec, parse_entry, strip_inline_comment, trim, unsafe_site_reason
 
+# Ceiling on how much of a response body a ``|match=`` rule reads (and searches).
+# The read is capped inside the container, so a large or endless response never
+# reaches the monitor; a status endpoint's JSON is far smaller than this.
+MAX_BODY_BYTES = 65536
+
+_MATCH_OPTION = "|match="
+
 
 @dataclass(frozen=True, slots=True)
 class AppCheckRule:
     """One app-checks.conf line: a container-name regex plus the URL (and any
-    ``|timeout=``/``|tries=``/``|failures=`` overrides) to probe from inside every
+    ``|timeout=``/``|tries=``/``|failures=`` overrides, and an optional trailing
+    ``|match=<regex>`` response-body requirement) to probe from inside every
     currently-running dependent whose name matches ``pattern``.
     """
 
     pattern_str: str
     pattern: re.Pattern[str]
     spec: SiteSpec  # url, timeout/tries/failures overrides — role is unused here
+    # Optional ``|match=`` response-body regex (ADR-0018 amendment): when set, a
+    # check passes only if the status is < 400 AND this regex is found in the body.
+    match_str: str | None = None
+    match: re.Pattern[str] | None = None
 
     @property
     def key(self) -> str:
@@ -47,12 +59,16 @@ class AppCheckRule:
         whose regex OR url actually changed is a materially different rule and
         should start clean rather than inherit a stale one.
         """
-        return f"{self.pattern_str} -> {self.spec.url}"
+        base = f"{self.pattern_str} -> {self.spec.url}"
+        # A body match makes a materially different rule; a rule without one keeps
+        # exactly the pre-amendment key so live-reload streaks are undisturbed.
+        return base if self.match_str is None else f"{base} [match={self.match_str}]"
 
 
 def parse_line(raw: str) -> tuple[AppCheckRule | None, list[str]]:
     """Parse one ``<container-name-regex><whitespace><url>[|timeout=N|tries=N|failures=N]``
-    line into an :class:`AppCheckRule` + warnings.
+    line into an :class:`AppCheckRule` + warnings. ``match=`` must be the last
+    option (it takes the rest of the line, so its regex may contain ``|``).
 
     Splits on the *first* run of whitespace — collision-free with regex syntax
     (including a ``|`` alternation like ``^(radarr|lidarr)$``, which would collide
@@ -77,6 +93,22 @@ def parse_line(raw: str) -> tuple[AppCheckRule | None, list[str]]:
         pattern = re.compile(pattern_str)
     except re.error as exc:
         return None, [f"invalid container regex {pattern_str!r}: {exc}"]
+    # ``match=`` is special-cased ahead of the shared option parser: a body regex
+    # may itself contain '|' (alternation), so it consumes the REST of the line
+    # and must therefore be the last option. A URL never contains a bare '|'
+    # (RFC 3986), so the first "|match=" is unambiguous.
+    match_str: str | None = None
+    match: re.Pattern[str] | None = None
+    idx = rest.lower().find(_MATCH_OPTION)
+    if idx != -1:
+        match_str = trim(rest[idx + len(_MATCH_OPTION):])
+        rest = rest[:idx]
+        if not match_str:
+            return None, [f"Ignoring app-check rule {pattern_str!r}: empty match= regex"]
+        try:
+            match = re.compile(match_str)
+        except re.error as exc:
+            return None, [f"Ignoring app-check rule {pattern_str!r}: invalid match regex {match_str!r}: {exc}"]
     spec, warnings = parse_entry(rest)
     if spec is None:
         return None, [f"app-check rule {pattern_str!r} has no URL"]
@@ -87,7 +119,7 @@ def parse_line(raw: str) -> tuple[AppCheckRule | None, list[str]]:
         # role has no meaning here (an app-check rule always gates a restart by
         # construction) — warn rather than silently accept a typo'd expectation.
         warnings = [*warnings, f"role={spec.role!r} has no effect on app-check rules (ignored)"]
-    return AppCheckRule(pattern_str, pattern, spec), warnings
+    return AppCheckRule(pattern_str, pattern, spec, match_str, match), warnings
 
 
 def load_rules_report(path: str | Path) -> tuple[list[AppCheckRule], list[tuple[str, str]]]:

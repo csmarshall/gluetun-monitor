@@ -174,3 +174,36 @@ def probe_site(
         url, False, duration_ms, http_code, _extract_error(output, exit_code), exit_code,
         dns_failed=_is_dns_failure(output),
     )
+
+
+def fetch_body(
+    client: DockerClient,
+    container: str,
+    url: str,
+    timeout: int,
+    tries: int,
+    max_bytes: int,
+) -> tuple[str | None, str]:
+    """Fetch at most ``max_bytes`` of ``url``'s response body from inside ``container``.
+
+    Returns ``(body, reason)``. ``body`` is ``None`` when the fetch never ran (the
+    exec failed, or the image has no ``sh``/``head``) — a fault on the monitor's
+    side that callers must not count as a site failure (#137, Tenets 1 and 7),
+    with ``reason`` saying why. Otherwise ``body`` is the (possibly empty) text.
+
+    The read is bounded in the container (``head -c``) so a large or endless
+    response never crosses the exec transport; the URL is a positional argument,
+    never interpolated into the shell string. wget's stderr is dropped so its
+    diagnostics can't be mistaken for body content. The pipeline's exit status is
+    ``head``'s, so a wget failure surfaces as an empty body, not a non-zero exit.
+    """
+    script = 'wget -q -O - --timeout="$1" --tries="$2" -- "$3" 2>/dev/null | head -c "$4"'
+    cmd = ["sh", "-c", script, "sh", str(timeout), str(tries), url, str(max_bytes)]
+    try:
+        result = client.exec_run(container, cmd)
+    except Exception as exc:
+        return None, f"exec failed: {exc}"
+    if result.exit_code != 0:
+        reason = _strip_controls(result.output.strip().splitlines()[-1]) if result.output.strip() else ""
+        return None, f"body fetch could not run (exit {result.exit_code}) {reason}".strip()
+    return result.output[:max_bytes], ""

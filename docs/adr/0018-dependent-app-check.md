@@ -172,3 +172,56 @@ Deliberately deferred: folding app-check results into the persistent
 per-site stats/advisory layer (ADR-0008) the way root-test sites already
 are, since app-checks aren't `SiteSpec`s and don't currently flow through
 `SiteStatsStore`.
+
+## Amendment: optional response-body match
+
+The status-only check leaves one gap: a dependent whose own service is dead
+while the tunnel, DNS and the destination site all answer. The motivating case
+is a torrent client whose forwarded port silently stops working: its
+transfer-info endpoint returns HTTP 200 throughout, but reports
+`"connection_status":"firewalled"` instead of `"connected"`, and nothing
+transfers. Gluetun-side signals cannot see it. Restarting gluetun (a fresh
+handshake and port-forward negotiation) is the fix, so it belongs in this
+check rather than a new mechanism.
+
+A rule may carry an optional trailing `|match=<regex>`:
+
+```
+^qbittorrent$   http://localhost:8080/api/v2/transfer/info|match="connection_status":"connected"
+```
+
+The pass condition becomes `http_code < 400` **and** the regex is found
+(`re.search`) in the response body. Everything else is unchanged: the same
+status probe runs first, the same serial/short-circuit evaluation, the same
+per-rule consecutive-failure counter and `|failures=`, the same restart path
+and the same post-restart re-verification of the triggering rule. A rule with
+no `match=` behaves, and is keyed, exactly as before.
+
+Decisions within the amendment:
+
+- **`match=` takes the rest of the line.** A body regex wants `|` alternation as
+  much as the container regex does, so it cannot share the `|`-delimited option
+  grammar. It is split off before `sites.parse_entry()` and must be the last
+  option. An empty or invalid regex rejects the whole rule, like a bad
+  container regex.
+- **The body is bounded.** At most 64 KiB (`MAX_BODY_BYTES`) is read, capped
+  inside the container with `head -c` so an oversized or endless response never
+  crosses the exec transport, and only that much is searched.
+- **Second request, status first.** `probe_site()` is untouched; the body is
+  fetched by a separate `wget -O -` (via `sh -c`, URL passed as a positional
+  argument, never interpolated) only after the status check passed, so a 403
+  still reports as a 403. The cost is a second request per check and a
+  dependency on `sh` and `head` in the matched container, which busybox and
+  GNU images both ship. If the fetch cannot run (exec failure, no `sh`/`head`)
+  the container is skipped and not counted, the same treatment as an exec
+  failure on the status probe (#137, Tenets 1 and 7). A body that can be
+  fetched but is empty or does not match is a real failure.
+- **The rule key includes the regex** when one is set, so changing `match=` on
+  a live-reloaded rule starts a clean streak, and two rules differing only in
+  `match=` are distinct. Rules without it keep their old key.
+- **Still no command execution.** An operator-supplied script was considered
+  and rejected for this check: it widens the permission surface of the monitor
+  considerably and inherits the heterogeneity problem described above. A
+  regex over a bounded response body covers the status-endpoint case without
+  either.
+
