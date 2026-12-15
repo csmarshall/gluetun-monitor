@@ -1,0 +1,109 @@
+name: Dependabot lock regen
+
+# Dependabot bumps the exact runtime pins in pyproject.toml (docker, apprise) but cannot
+# regenerate the hashed requirements.lock, so CI's lock gates fail closed on every such PR
+# (#165). This workflow closes the loop: it re-runs scripts/regen-lock.sh (the same
+# container, interpreter and pip-tools the lock-audit job uses) and pushes the result to
+# the Dependabot branch, so the required checks and dependabot-auto-merge.yml proceed as
+# configured.
+#
+# The push MUST use a personal access token. A push made with GITHUB_TOKEN does not start
+# new workflow runs (the same recursion rule that needed workflow_dispatch on
+# release-please.yml), so the required checks would never re-run and the PR would sit
+# yellow forever. Runs triggered by Dependabot cannot read ordinary repository secrets,
+# only *Dependabot* secrets, so the token lives there:
+#   Settings > Secrets and variables > Dependabot > DEPENDABOT_LOCK_TOKEN
+# A fine-grained PAT scoped to this repository with Contents: read and write is enough.
+# If the secret is missing this workflow fails with instructions rather than skipping.
+#
+# Safety notes:
+#   - `pull_request`, never `pull_request_target`. PR code is checked out, but the token is
+#     not exposed to it: checkout does not persist credentials and the token is only
+#     present in the final push step.
+#   - Only runs for dependabot[bot] when the exact runtime pins changed. The push by the
+#     PAT owner is a different actor, so it cannot re-trigger this job; and with an
+#     unchanged lock nothing is committed.
+#   - Pushes only to the PR's own head branch.
+
+on:
+  pull_request:
+    branches: [main]
+    paths: [pyproject.toml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lock-regen-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  regen:
+    name: Regenerate requirements.lock
+    runs-on: ubuntu-latest
+    if: >
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The PR head itself (not the merge commit), full history so the base
+          # pyproject.toml is available for the pin comparison below.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Did the runtime pins change?
+        id: pins
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Runtime deps are the only exact `name==x.y.z` pins in pyproject.toml (the [dev]
+          # extras use >=), so the set of such strings is the runtime pin set.
+          pins() { grep -oE '"[A-Za-z0-9_.-]+==[^"]+"' | sort; }
+          before="$(git show "${BASE_SHA}:pyproject.toml" | pins)"
+          after="$(pins < pyproject.toml)"
+          if [ "${before}" = "${after}" ]; then
+            echo "Runtime pins unchanged; nothing to regenerate."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Runtime pins changed:"
+            diff <(echo "${before}") <(echo "${after}") || true
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Require the Dependabot secret
+        if: steps.pins.outputs.changed == 'true'
+        env:
+          LOCK_TOKEN: ${{ secrets.DEPENDABOT_LOCK_TOKEN }}
+        run: |
+          if [ -z "${LOCK_TOKEN}" ]; then
+            echo "::error title=DEPENDABOT_LOCK_TOKEN missing::requirements.lock cannot be regenerated and pushed without it."
+            echo "Create a fine-grained PAT for this repository with Contents: read and write, then add it as a *Dependabot* secret (not an Actions secret) named DEPENDABOT_LOCK_TOKEN:"
+            echo "  Settings > Secrets and variables > Dependabot > New repository secret"
+            echo "Then re-run this job. Until then, regenerate by hand: ./scripts/regen-lock.sh and push the lock to this branch."
+            exit 1
+          fi
+
+      - name: Regenerate requirements.lock
+        if: steps.pins.outputs.changed == 'true'
+        run: ./scripts/regen-lock.sh
+
+      - name: Commit and push the lock to the PR branch
+        if: steps.pins.outputs.changed == 'true'
+        env:
+          LOCK_TOKEN: ${{ secrets.DEPENDABOT_LOCK_TOKEN }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          if git diff --quiet -- requirements.lock; then
+            echo "requirements.lock already matches; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add requirements.lock
+          git commit -m "deps: regenerate requirements.lock"
+          # Plain (non-force) push to the PR's own branch only; if the branch moved since
+          # this run started it is rejected and the next run handles the new head.
+          git push "https://x-access-token:${LOCK_TOKEN}@github.com/${REPO}.git" "HEAD:refs/heads/${HEAD_REF}"
