@@ -210,6 +210,15 @@ Decisions within the amendment:
 - **The body is bounded.** At most 64 KiB (`MAX_BODY_BYTES`) is read, capped
   inside the container with `head -c` so an oversized or endless response never
   crosses the exec transport, and only that much is searched.
+- **The search is time-bounded too.** Capping the body does not make an
+  operator-supplied regex safe: Python's `re` has no timeout and a
+  catastrophic pattern such as `(a+)+$` can run for minutes on 64 KiB, stalling
+  the monitor loop. The search therefore runs in a short-lived stdlib
+  subprocess (`python -I`, pattern and body passed as JSON on stdin, never
+  interpolated into code or a shell) that is killed after
+  `MATCH_TIMEOUT_SECONDS` (2s). No new dependency. A timeout, like a body fetch
+  that cannot run, says nothing about the site: the container is skipped and
+  not counted, with one warning per rule.
 - **Second request, status first.** `probe_site()` is untouched; the body is
   fetched by a separate `wget -O -` (via `sh -c`, URL passed as a positional
   argument, never interpolated) only after the status check passed, so a 403

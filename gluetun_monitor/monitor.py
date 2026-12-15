@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .alert_state import AlertState
-from .app_checks import MAX_BODY_BYTES, AppCheckRule, load_rules_report
+from .app_checks import MAX_BODY_BYTES, AppCheckRule, load_rules_report, search_body
 from .connectivity import SiteResult, fetch_body, probe_site
 from .dependents import (
     classify_interfaces,
@@ -236,6 +236,7 @@ class Monitor:
         # dedup set so the "matches nothing" warning fires once, not every loop.
         self._app_check_no_match_streak: dict[str, int] = {}
         self._warned_app_check_no_match: set[str] = set()
+        self._warned_app_check_match_timeout: set[str] = set()
 
     def _notify(self, tier: str, title: str, body: str, key: str) -> None:
         """Buffer a one-shot point event for this loop's rollup (ADR-0011)."""
@@ -588,6 +589,7 @@ class Monitor:
                 self.app_check_failures.discard(key)
                 self._app_check_no_match_streak.pop(key, None)
                 self._warned_app_check_no_match.discard(key)
+                self._warned_app_check_match_timeout.discard(key)
             self._last_app_check_rules = current
 
         new_rejects = set(rejected) - self._last_app_check_rejects
@@ -663,7 +665,19 @@ class Monitor:
                         f"— skipping, not counted"
                     )
                     continue
-                if rule.match.search(body) is not None:
+                found = search_body(rule.match_str or "", body)
+                if found is None:
+                    # Timed out (or the child failed): a monitor-side fault, not
+                    # evidence about the site — skip, don't count (Tenets 1 and 7).
+                    if rule.key not in self._warned_app_check_match_timeout:
+                        self._warned_app_check_match_timeout.add(rule.key)
+                        self.log.warn(
+                            f"[{tag}] match regex search timed out or failed for rule "
+                            f"{rule.key!r} — skipping, not counted; the regex may "
+                            f"backtrack catastrophically, simplify it"
+                        )
+                    continue
+                if found:
                     self.log.debug(
                         f"[{tag}] ok: HTTP {result.http_code}, body matched ({rule.spec.url})"
                     )

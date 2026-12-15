@@ -20,7 +20,10 @@ directly). This module owns only the file format and parsing; the check itself r
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +33,20 @@ from .sites import DEFAULT_ROLE, SiteSpec, parse_entry, strip_inline_comment, tr
 # The read is capped inside the container, so a large or endless response never
 # reaches the monitor; a status endpoint's JSON is far smaller than this.
 MAX_BODY_BYTES = 65536
+
+# Hard wall-clock bound on one body search. A catastrophic-backtracking regex
+# (e.g. ``(a+)+$``) can burn minutes of CPU on even 64 KiB, and Python's ``re``
+# has no timeout of its own, so the search runs in a short-lived child that is
+# killed when this expires.
+MATCH_TIMEOUT_SECONDS = 2.0
+
+# Code run by the child interpreter. A fixed string: the pattern and body arrive
+# as JSON on stdin and are never interpolated into code or a shell.
+_SEARCH_CHILD = (
+    "import json,re,sys\n"
+    "d=json.load(sys.stdin)\n"
+    "sys.stdout.write('1' if re.search(d['p'],d['b']) else '0')\n"
+)
 
 _MATCH_OPTION = "|match="
 # An option that was written AFTER match= is swallowed into the regex; catch the
@@ -170,3 +187,28 @@ def load_rules_report(path: str | Path) -> tuple[list[AppCheckRule], list[tuple[
 def load_rules(path: str | Path) -> list[AppCheckRule]:
     """Parsed rules only, warnings dropped — the per-loop path."""
     return load_rules_report(path)[0]
+
+
+def search_body(pattern: str, body: str) -> bool | None:
+    """``re.search(pattern, body)`` with a hard time bound (ReDoS guard).
+
+    Runs in a ``python -I`` child (stdlib only), pattern + body passed as JSON on
+    stdin, killed after :data:`MATCH_TIMEOUT_SECONDS`. Returns True/False for a
+    match/no-match, or ``None`` when the search could not be evaluated (timeout, or
+    the child failed) — a fault on the monitor's side that callers must skip, never
+    count as a site failure (Tenets 1 and 7).
+    """
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", _SEARCH_CHILD],
+            input=json.dumps({"p": pattern, "b": body}),
+            capture_output=True,
+            text=True,
+            timeout=MATCH_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0 or proc.stdout not in ("0", "1"):
+        return None
+    return proc.stdout == "1"

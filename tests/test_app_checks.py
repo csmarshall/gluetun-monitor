@@ -240,3 +240,31 @@ def test_parse_line_alternation_in_match_is_still_fine() -> None:
     rule, warnings = parse_line("^x$ https://p.example|match=(a|timeoutx)")
     assert warnings == []
     assert rule is not None
+
+
+# ----- bounded body search (ReDoS guard) -----
+
+import time  # noqa: E402
+
+from gluetun_monitor.app_checks import search_body  # noqa: E402
+
+
+def test_search_body_match_and_no_match() -> None:
+    assert search_body(r'"connection_status":"connected"', '{"connection_status":"connected"}') is True
+    assert search_body(r'"connection_status":"connected"', '{"connection_status":"firewalled"}') is False
+    assert search_body("(ok|ready)", "all ready") is True
+    assert search_body("x", "") is False
+
+
+def test_search_body_pattern_and_body_are_data_not_code() -> None:
+    """Quotes, newlines and shell/Python metacharacters in either side are inert."""
+    nasty = "'\"\n\\); import os; os._exit(3) #"
+    assert search_body(r"\)", nasty) is True
+    assert search_body("zzz", nasty) is False
+
+
+def test_search_body_catastrophic_pattern_times_out_quickly() -> None:
+    body = "a" * 65536 + "!"
+    start = time.monotonic()
+    assert search_body("(a+)+$", body) is None  # None = could not evaluate (timeout)
+    assert time.monotonic() - start < 6

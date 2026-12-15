@@ -509,3 +509,30 @@ def test_reverify_without_match_has_no_settle_window(tmp_path: Path, sites_file:
                     rule=f"^dep-.*$ {_BODY_URL}\n").run_once()
     assert 37 not in sleeps
     assert "still failing" in " ".join(e.body for e in notifier.events)
+
+
+def test_search_timeout_is_skipped_not_counted_and_warned_once(
+    tmp_path: Path, sites_file: str
+) -> None:
+    fake = FakeDockerClient()
+    fake.add_container("gluetun", id=GLUETUN_ID)
+    fake.on_exec, _ = _body_handler("a" * 100)
+    log = io.StringIO()
+    cfg = Config(
+        config_file=sites_file, gluetun_container="gluetun", dependent_app_check_failures=1,
+        app_checks_file=_app_checks_file(tmp_path, f"^dep-.*$ {_BODY_URL}|match=(a+)+$\n"),
+    )
+    m = Monitor(fake, cfg, Logger(log_file=None, level="DEBUG", stream=log),
+                rng=random.Random(0), sleep=lambda _s: None)
+    import gluetun_monitor.monitor as mon
+
+    real = mon.search_body
+    mon.search_body = lambda _p, _b: None  # type: ignore[assignment]
+    try:
+        assert m.check_dependent_app(["dep-1"]) == []
+        assert m.check_dependent_app(["dep-1"]) == []
+    finally:
+        mon.search_body = real  # type: ignore[assignment]
+    assert m.app_check_failures.get(m._app_check_rules[0].key) == 0
+    assert log.getvalue().count("timed out") == 1  # warned once per rule
+    assert "(a+)+$" in log.getvalue()

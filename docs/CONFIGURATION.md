@@ -459,6 +459,12 @@ running dependent whose name matches:
     and the rule fails on status before the body is ever read.
   - Only the first 64 KiB of the body is read (the cap is applied inside the
     container) and searched; the regex is a Python `re.search`.
+  - **The search itself is time-bounded.** A badly written regex can backtrack
+    catastrophically (for example `(a+)+$`), and Python's `re` has no timeout,
+    so the search runs in a short-lived child process that is killed after 2
+    seconds. A timeout is a fault on the monitor's side, not evidence about the
+    site: that check is skipped and **not counted**, with one warning per rule
+    naming it. If you see that warning, simplify the regex.
   - An empty or invalid regex rejects the whole rule at load, the same as a bad
     container regex or URL. So does a regex that matches the empty string (it
     could never fail), and one with another option written after it (that
