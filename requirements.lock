@@ -4,9 +4,9 @@
 #
 #    pip-compile --generate-hashes --no-index --output-file=requirements.lock pyproject.toml
 #
-apprise==2.3.0 \
-    --hash=sha256:359b37320cb7cd169a57a475346bfeaccdb5074b307c6abaa3af7b62790b1b52 \
-    --hash=sha256:48988cec2fbcead2ada2cdbce01de62703324c79c1d163433b9902616f2f409e
+apprise==2.4.0 \
+    --hash=sha256:972116d8ca674512b2e5408ad2d39200d887db4dd5861c711f0ccca2ba24305b \
+    --hash=sha256:99c154c730ec8bec469aeb7b35c110801f74c89947c566cfa285e67cf16655ac
     # via gluetun-monitor (pyproject.toml)
 certifi==2026.11.20 \
     --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f \
