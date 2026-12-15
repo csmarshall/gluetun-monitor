@@ -178,6 +178,11 @@ class Config:
     # L7 blip doesn't roll the tunnel any more readily than a flaky root site does
     # (Tenet 8), mirroring how DEPENDENT_CONTAINER_FAILURES defaults the same way.
     dependent_app_check_failures: int = 2
+    # Post-restart settle window for a rule WITH |match= (ADR-0018 amendment): a
+    # service (e.g. a torrent client renegotiating its forwarded port) needs time
+    # after gluetun comes back, so the re-verify retries once per CHECK_INTERVAL
+    # for up to this many seconds before declaring "still failing". 0 = no window.
+    app_check_settle_seconds: int = 180
 
     # --- Opt-in notification layer (issue #22, ADR-0010) ---
     # Comma-separated Apprise URLs (ntfy/Discord/Telegram/email/webhook/…).
@@ -297,6 +302,7 @@ class Config:
             dependent_app_check_failures=_env_int(
                 "DEPENDENT_APP_CHECK_FAILURES", fail_threshold, errors, minimum=1
             ),
+            app_check_settle_seconds=_env_int("APP_CHECK_SETTLE_SECONDS", 180, errors, minimum=0),
             apprise_urls=tuple(
                 u.strip() for u in os.environ.get("APPRISE_URLS", "").split(",") if u.strip()
             ),

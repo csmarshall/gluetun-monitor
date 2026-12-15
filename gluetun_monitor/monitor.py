@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .alert_state import AlertState
-from .app_checks import AppCheckRule, load_rules_report
-from .connectivity import SiteResult, probe_site
+from .app_checks import MAX_BODY_BYTES, AppCheckRule, load_rules_report, search_body
+from .connectivity import SiteResult, fetch_body, probe_site
 from .dependents import (
     classify_interfaces,
     discover_dependents,
@@ -236,6 +236,7 @@ class Monitor:
         # dedup set so the "matches nothing" warning fires once, not every loop.
         self._app_check_no_match_streak: dict[str, int] = {}
         self._warned_app_check_no_match: set[str] = set()
+        self._warned_app_check_match_timeout: set[str] = set()
 
     def _notify(self, tier: str, title: str, body: str, key: str) -> None:
         """Buffer a one-shot point event for this loop's rollup (ADR-0011)."""
@@ -588,6 +589,7 @@ class Monitor:
                 self.app_check_failures.discard(key)
                 self._app_check_no_match_streak.pop(key, None)
                 self._warned_app_check_no_match.discard(key)
+                self._warned_app_check_match_timeout.discard(key)
             self._last_app_check_rules = current
 
         new_rejects = set(rejected) - self._last_app_check_rejects
@@ -597,7 +599,9 @@ class Monitor:
         self._app_check_rules = rules
         return rules
 
-    def _run_app_check_rule(self, rule: AppCheckRule, matched: list[str]) -> tuple[bool, str]:
+    def _run_app_check_rule(
+        self, rule: AppCheckRule, matched: list[str], *, settle: bool = False
+    ) -> tuple[bool, str]:
         """Serially probe ``rule.spec.url`` inside each of ``matched`` (sorted),
         short-circuiting on the first REAL failure: the question is "can *any*
         matched container not reach this site," so once one has failed the rest
@@ -613,7 +617,28 @@ class Monitor:
         specific exit). A container whose exec itself failed is skipped, not
         counted — that is a fault on the monitor's own exec path, never evidence
         the site is blocked (#137, Tenets 1 and 7).
+
+        ``settle`` (post-restart re-verify only): a rule with ``|match=`` that
+        fails is re-run once per ``CHECK_INTERVAL`` for up to
+        ``APP_CHECK_SETTLE_SECONDS`` before the failure stands, since the service
+        behind it may need time to come back after gluetun does. Rules without
+        ``match=`` never settle.
         """
+        failed, detail = self._run_app_check_once(rule, matched)
+        if settle and failed and rule.match is not None:
+            for _ in range(self.config.app_check_settle_seconds // self.config.check_interval):
+                self.log.info(
+                    f"app-check rule {rule.pattern_str!r} still failing ({detail}); "
+                    f"settling {self.config.check_interval}s before re-checking"
+                )
+                self._sleep(self.config.check_interval)
+                failed, detail = self._run_app_check_once(rule, matched)
+                if not failed:
+                    break
+        return failed, detail
+
+    def _run_app_check_once(self, rule: AppCheckRule, matched: list[str]) -> tuple[bool, str]:
+        """One pass of ``rule`` over ``matched`` (see :meth:`_run_app_check_rule`)."""
         timeout = rule.spec.timeout if rule.spec.timeout is not None else self.config.timeout
         tries = rule.spec.tries if rule.spec.tries is not None else self.config.wget_tries
         for name in matched:
@@ -626,14 +651,49 @@ class Monitor:
                 )
                 continue
             if result.http_code != "N/A" and int(result.http_code) < 400:
-                self.log.debug(f"[{tag}] ok: HTTP {result.http_code} ({rule.spec.url})")
-                continue
+                if rule.match is None:
+                    self.log.debug(f"[{tag}] ok: HTTP {result.http_code} ({rule.spec.url})")
+                    continue
+                # |match= (ADR-0018 amendment): status alone isn't enough, the body
+                # must also contain the operator's regex.
+                body, why = fetch_body(
+                    self.client, name, rule.spec.url, timeout, tries, MAX_BODY_BYTES
+                )
+                if body is None:
+                    self.log.warn(
+                        f"[{tag}] could not fetch body ({why}) for {rule.spec.url} "
+                        f"— skipping, not counted"
+                    )
+                    continue
+                found = search_body(rule.match_str or "", body)
+                if found is None:
+                    # Timed out (or the child failed): a monitor-side fault, not
+                    # evidence about the site — skip, don't count (Tenets 1 and 7).
+                    if rule.key not in self._warned_app_check_match_timeout:
+                        self._warned_app_check_match_timeout.add(rule.key)
+                        self.log.warn(
+                            f"[{tag}] match regex search timed out or failed for rule "
+                            f"{rule.key!r} — skipping, not counted; the regex may "
+                            f"backtrack catastrophically, simplify it"
+                        )
+                    continue
+                if found:
+                    self.log.debug(
+                        f"[{tag}] ok: HTTP {result.http_code}, body matched ({rule.spec.url})"
+                    )
+                    continue
+                size = "body was empty" if not body else f"body was {len(body)} bytes"
+                detail = (
+                    f"HTTP {result.http_code}, body did not match {rule.match_str!r} ({size})"
+                )
+                self.log.warn(f"[{tag}] fail: {rule.spec.url} ({detail})")
+                return True, f"{name}: {detail}"
             detail = f"HTTP {result.http_code}" if result.http_code != "N/A" else result.reason
             self.log.warn(f"[{tag}] fail: {rule.spec.url} ({detail})")
             return True, f"{name}: {detail}"
         return False, ""
 
-    def check_dependent_app(self, dependents: list[str]) -> list[str]:
+    def check_dependent_app(self, dependents: list[str], *, settle: bool = False) -> list[str]:
         """Evaluate every ``app-checks.conf`` rule against the current dependent
         set. Returns attribution strings for rules that just crossed their
         consecutive-failure threshold — folded by the caller into the same
@@ -667,7 +727,7 @@ class Monitor:
             self._app_check_no_match_streak.pop(rule.key, None)
             self._warned_app_check_no_match.discard(rule.key)
 
-            failed, detail = self._run_app_check_rule(rule, matched)
+            failed, detail = self._run_app_check_rule(rule, matched, settle=settle)
             threshold = (
                 rule.spec.failures
                 if rule.spec.failures is not None
@@ -1420,7 +1480,7 @@ class Monitor:
         # restart — declaring "recovered" there would be exactly the fake-green
         # Tenet 7 forbids (ADR-0018). Skipped when gluetun itself is unprobeable
         # below: nothing else is evaluated on that path either.
-        reverify_app_breached = [] if reverify.unprobeable else self.check_dependent_app(dependents_now)
+        reverify_app_breached = [] if reverify.unprobeable else self.check_dependent_app(dependents_now, settle=True)
         if reverify.unprobeable:
             # We restarted, but now nothing can be probed — we do NOT know whether it
             # recovered. An empty breach list here is absence of evidence, not proof of

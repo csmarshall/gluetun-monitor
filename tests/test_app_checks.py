@@ -156,3 +156,115 @@ def test_load_rules_report_bad_line_does_not_block_good_ones(tmp_path: Path) -> 
     rules, rejected = load_rules_report(conf)
     assert [r.pattern_str for r in rules] == ["^sonarr-.*$", "^radarr-.*$"]
     assert len(rejected) == 1
+
+
+# ----- |match= response-body option (ADR-0018 amendment) -----
+
+QB_MATCH = r'"connection_status":"connected"'
+
+
+def test_parse_line_match_option() -> None:
+    rule, warnings = parse_line(f"^qbittorrent$ http://localhost:8080/api/v2/transfer/info|match={QB_MATCH}")
+    assert warnings == []
+    assert rule is not None
+    assert rule.spec.url == "http://localhost:8080/api/v2/transfer/info"
+    assert rule.match_str == QB_MATCH
+    assert rule.match is not None
+    assert rule.match.search('{"connection_status":"connected","dht_nodes":3}') is not None
+    assert rule.match.search('{"connection_status":"firewalled"}') is None
+
+
+def test_parse_line_without_match_is_unchanged() -> None:
+    rule, _ = parse_line("^x$ https://provider.example|timeout=5")
+    assert rule is not None
+    assert rule.match is None
+    assert rule.match_str is None
+    assert rule.key == "^x$ -> https://provider.example"  # byte-identical to pre-match keys
+
+
+def test_parse_line_match_consumes_rest_of_line_including_pipes() -> None:
+    """A body regex may use '|' alternation, so match= takes everything after it —
+    other options must come BEFORE it."""
+    rule, warnings = parse_line("^x$ https://p.example|timeout=9|failures=3|match=(ok|ready) now")
+    assert warnings == []
+    assert rule is not None
+    assert rule.spec.timeout == 9
+    assert rule.spec.failures == 3
+    assert rule.match_str == "(ok|ready) now"
+
+
+@pytest.mark.parametrize("opt", ["|match=", "|match=   ", "|match=(unclosed"])
+def test_parse_line_bad_match_rejects_the_rule(opt: str) -> None:
+    rule, warnings = parse_line(f"^x$ https://p.example{opt}")
+    assert rule is None
+    assert warnings and "match" in warnings[0]
+
+
+def test_match_changes_the_rule_key() -> None:
+    a, _ = parse_line("^x$ https://p.example|match=a")
+    b, _ = parse_line("^x$ https://p.example|match=b")
+    plain, _ = parse_line("^x$ https://p.example")
+    assert a is not None and b is not None and plain is not None
+    assert len({a.key, b.key, plain.key}) == 3
+
+
+def test_load_rules_report_bad_match_is_reported(tmp_path: Path) -> None:
+    conf = tmp_path / "app-checks.conf"
+    conf.write_text("^x$ https://p.example|match=(oops\n^y$ https://q.example|match=ok  # note\n")
+    rules, rejected = load_rules_report(conf)
+    assert [r.pattern_str for r in rules] == ["^y$"]
+    assert rules[0].match_str == "ok"
+    assert len(rejected) == 1 and "match" in rejected[0][1]
+
+
+# ----- match= hardening -----
+
+
+def test_parse_line_match_that_matches_empty_string_is_rejected() -> None:
+    """A regex matching "" passes on any body (even a failed fetch), so the rule
+    could never fail: reject it loudly rather than fake-green."""
+    for rx in (".*", "a*", "(x|)", "^"):
+        rule, warnings = parse_line(f"^x$ https://p.example|match={rx}")
+        assert rule is None, rx
+        assert warnings and "matches the empty string" in warnings[0]
+
+
+@pytest.mark.parametrize("opt", ["timeout=5", "tries=2", "failures=3", "role=advisory"])
+def test_parse_line_option_after_match_is_rejected(opt: str) -> None:
+    rule, warnings = parse_line(f"^x$ https://p.example|match=connected|{opt}")
+    assert rule is None
+    assert warnings and "must be the last option" in warnings[0]
+
+
+def test_parse_line_alternation_in_match_is_still_fine() -> None:
+    rule, warnings = parse_line("^x$ https://p.example|match=(a|timeoutx)")
+    assert warnings == []
+    assert rule is not None
+
+
+# ----- bounded body search (ReDoS guard) -----
+
+import time  # noqa: E402
+
+from gluetun_monitor.app_checks import search_body  # noqa: E402
+
+
+def test_search_body_match_and_no_match() -> None:
+    assert search_body(r'"connection_status":"connected"', '{"connection_status":"connected"}') is True
+    assert search_body(r'"connection_status":"connected"', '{"connection_status":"firewalled"}') is False
+    assert search_body("(ok|ready)", "all ready") is True
+    assert search_body("x", "") is False
+
+
+def test_search_body_pattern_and_body_are_data_not_code() -> None:
+    """Quotes, newlines and shell/Python metacharacters in either side are inert."""
+    nasty = "'\"\n\\); import os; os._exit(3) #"
+    assert search_body(r"\)", nasty) is True
+    assert search_body("zzz", nasty) is False
+
+
+def test_search_body_catastrophic_pattern_times_out_quickly() -> None:
+    body = "a" * 65536 + "!"
+    start = time.monotonic()
+    assert search_body("(a+)+$", body) is None  # None = could not evaluate (timeout)
+    assert time.monotonic() - start < 6

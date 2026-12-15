@@ -11,7 +11,7 @@
 # checked from inside the containers that actually need that site.
 #
 # One rule per line:
-#   <container-name-regex><whitespace><url>[|timeout=N|tries=N|failures=N]
+#   <container-name-regex><whitespace><url>[|timeout=N|tries=N|failures=N][|match=<regex>]
 #
 # - The separator is WHITESPACE, not "|" — unlike sites.conf, because a
 #   container-name regex may legitimately contain "|" for alternation
@@ -22,6 +22,12 @@
 # - |failures=N overrides DEPENDENT_APP_CHECK_FAILURES (default = FAIL_THRESHOLD)
 #   for that rule alone — how many consecutive LOOPS it must fail before
 #   restarting Gluetun.
+# - |match=<regex> (optional) makes the rule also read the response body: it
+#   passes only if the status is < 400 AND the regex is found in the first 64 KiB
+#   of the body. It takes the REST of the line (so the regex may contain "|"),
+#   which means it must be the LAST option. An invalid or empty regex rejects the
+#   rule, as does a regex that matches the empty string. A "#" preceded by whitespace starts a comment, even inside the regex —
+#   write \x23 for a literal one. Needs sh and head in the matched container.
 # - A rule that breaches restarts Gluetun through the same path a root-site
 #   failure does, and is re-verified against the same rule afterward — not
 #   just the root site set — so a restart is never reported as "recovered"
@@ -31,3 +37,13 @@
 #
 # ^sonarr-.*$          https://provider-a.example/index.html
 # ^(radarr|lidarr)$    https://provider-b.example/index.html|timeout=15|failures=5
+#
+# Body match: a dependent whose own service can be dead while the tunnel, DNS and
+# every site stay healthy. qBittorrent reports "firewalled" on its transfer-info
+# endpoint when its forwarded port is not reachable; require "connected".
+# Prerequisite: in qBittorrent's WebUI settings, enable "Bypass authentication
+# for clients on localhost", otherwise the API answers 403 and the rule fails
+# on status. A body-match rule is also re-checked for up to
+# APP_CHECK_SETTLE_SECONDS after a gluetun restart before it counts as failing.
+#
+# ^qbittorrent$        http://localhost:8080/api/v2/transfer/info|match="connection_status":"connected"
