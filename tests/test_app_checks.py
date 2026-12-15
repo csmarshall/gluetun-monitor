@@ -215,3 +215,28 @@ def test_load_rules_report_bad_match_is_reported(tmp_path: Path) -> None:
     assert [r.pattern_str for r in rules] == ["^y$"]
     assert rules[0].match_str == "ok"
     assert len(rejected) == 1 and "match" in rejected[0][1]
+
+
+# ----- match= hardening -----
+
+
+def test_parse_line_match_that_matches_empty_string_is_rejected() -> None:
+    """A regex matching "" passes on any body (even a failed fetch), so the rule
+    could never fail: reject it loudly rather than fake-green."""
+    for rx in (".*", "a*", "(x|)", "^"):
+        rule, warnings = parse_line(f"^x$ https://p.example|match={rx}")
+        assert rule is None, rx
+        assert warnings and "matches the empty string" in warnings[0]
+
+
+@pytest.mark.parametrize("opt", ["timeout=5", "tries=2", "failures=3", "role=advisory"])
+def test_parse_line_option_after_match_is_rejected(opt: str) -> None:
+    rule, warnings = parse_line(f"^x$ https://p.example|match=connected|{opt}")
+    assert rule is None
+    assert warnings and "must be the last option" in warnings[0]
+
+
+def test_parse_line_alternation_in_match_is_still_fine() -> None:
+    rule, warnings = parse_line("^x$ https://p.example|match=(a|timeoutx)")
+    assert warnings == []
+    assert rule is not None

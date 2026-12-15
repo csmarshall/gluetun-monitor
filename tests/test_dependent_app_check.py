@@ -410,3 +410,102 @@ def test_body_mismatch_restarts_and_reverifies(tmp_path: Path, sites_file: str) 
     m.run_once()
     assert "gluetun" in fake.restarted
     assert "still failing" not in " ".join(e.body for e in notifier.events)
+
+
+def test_empty_body_is_distinguished_from_mismatch(tmp_path: Path, sites_file: str) -> None:
+    fake = FakeDockerClient()
+    fake.add_container("gluetun", id=GLUETUN_ID)
+    fake.on_exec, _ = _body_handler("")
+    m = _monitor(fake, sites_file, app_checks_file=_app_checks_file(tmp_path, _BODY_RULE),
+                 dependent_app_check_failures=1)
+    breached = m.check_dependent_app(["dep-1"])
+    assert "body was empty" in breached[0]
+
+
+def test_mismatch_detail_reports_byte_count(tmp_path: Path, sites_file: str) -> None:
+    fake = FakeDockerClient()
+    fake.add_container("gluetun", id=GLUETUN_ID)
+    fake.on_exec, _ = _body_handler("abcde")
+    m = _monitor(fake, sites_file, app_checks_file=_app_checks_file(tmp_path, _BODY_RULE),
+                 dependent_app_check_failures=1)
+    assert "5 bytes" in m.check_dependent_app(["dep-1"])[0]
+
+
+def _restart_handler(fake: FakeDockerClient, healthy_after_n_body_fetches: int | None):
+    state = {"fetches_after_restart": 0}
+
+    def handler(name: str, cmd: list[str]) -> ExecResult:
+        if cmd[:2] == ["ls", "/sys/class/net"]:
+            return ExecResult(0, "eth0\nlo\n")
+        if cmd[0] == "sh":
+            if fake.restarted:
+                state["fetches_after_restart"] += 1
+                n = healthy_after_n_body_fetches
+                if n is not None and state["fetches_after_restart"] >= n:
+                    return ExecResult(0, '{"connection_status":"connected"}')
+            return ExecResult(0, '{"connection_status":"firewalled"}')
+        if cmd[-1] == _BODY_URL:
+            return ExecResult(0, "  HTTP/1.1 200 OK\n")
+        return ExecResult(0, "")
+
+    return handler, state
+
+
+def _settle_monitor(tmp_path: Path, sites_file: str, fake: FakeDockerClient, notifier: FakeNotifier,
+                    sleeps: list[float], rule: str = _BODY_RULE) -> Monitor:
+    cfg = Config(
+        config_file=sites_file, gluetun_container="gluetun",
+        app_checks_file=_app_checks_file(tmp_path, rule),
+        dependent_app_check_failures=1, apprise_urls=("json://example.test",),
+        check_interval=37, app_check_settle_seconds=148,
+    )
+    return Monitor(fake, cfg, Logger(log_file=None, level="DEBUG", stream=io.StringIO()),
+                   rng=random.Random(0), sleep=sleeps.append, notifier=notifier)
+
+
+def test_reverify_settle_window_retries_until_body_matches(tmp_path: Path, sites_file: str) -> None:
+    fake = FakeDockerClient()
+    fake.add_container("gluetun", id=GLUETUN_ID)
+    fake.add_container("dep-1", network_mode=f"container:{GLUETUN_ID}")
+    fake.on_exec, state = _restart_handler(fake, healthy_after_n_body_fetches=3)
+    notifier = FakeNotifier()
+    sleeps: list[float] = []
+    _settle_monitor(tmp_path, sites_file, fake, notifier, sleeps).run_once()
+    assert state["fetches_after_restart"] == 3
+    assert "still failing" not in " ".join(e.body for e in notifier.events)
+
+
+def test_reverify_persistent_mismatch_is_still_failing_after_window(
+    tmp_path: Path, sites_file: str
+) -> None:
+    fake = FakeDockerClient()
+    fake.add_container("gluetun", id=GLUETUN_ID)
+    fake.add_container("dep-1", network_mode=f"container:{GLUETUN_ID}")
+    fake.on_exec, state = _restart_handler(fake, healthy_after_n_body_fetches=None)
+    notifier = FakeNotifier()
+    sleeps: list[float] = []
+    _settle_monitor(tmp_path, sites_file, fake, notifier, sleeps).run_once()
+    assert state["fetches_after_restart"] == 1 + 148 // 37  # first look + one per interval
+    assert sleeps.count(37) == 4
+    assert "still failing" in " ".join(e.body for e in notifier.events)
+
+
+def test_reverify_without_match_has_no_settle_window(tmp_path: Path, sites_file: str) -> None:
+    fake = FakeDockerClient()
+    fake.add_container("gluetun", id=GLUETUN_ID)
+    fake.add_container("dep-1", network_mode=f"container:{GLUETUN_ID}")
+
+    def handler(name: str, cmd: list[str]) -> ExecResult:
+        if cmd[:2] == ["ls", "/sys/class/net"]:
+            return ExecResult(0, "eth0\nlo\n")
+        if cmd[-1] == _BODY_URL:
+            return ExecResult(8, "  HTTP/1.1 403 Forbidden\n")
+        return ExecResult(0, "")
+
+    fake.on_exec = handler
+    notifier = FakeNotifier()
+    sleeps: list[float] = []
+    _settle_monitor(tmp_path, sites_file, fake, notifier, sleeps,
+                    rule=f"^dep-.*$ {_BODY_URL}\n").run_once()
+    assert 37 not in sleeps
+    assert "still failing" in " ".join(e.body for e in notifier.events)

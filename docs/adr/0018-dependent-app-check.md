@@ -203,7 +203,10 @@ Decisions within the amendment:
   much as the container regex does, so it cannot share the `|`-delimited option
   grammar. It is split off before `sites.parse_entry()` and must be the last
   option. An empty or invalid regex rejects the whole rule, like a bad
-  container regex.
+  container regex. So does a regex that matches the empty string (it could
+  never fail, and would turn a failed fetch into a pass), and one whose tail
+  looks like another option (`|timeout=`, `|tries=`, `|failures=`, `|role=`),
+  which would otherwise be silently swallowed into the regex.
 - **The body is bounded.** At most 64 KiB (`MAX_BODY_BYTES`) is read, capped
   inside the container with `head -c` so an oversized or endless response never
   crosses the exec transport, and only that much is searched.
@@ -216,6 +219,15 @@ Decisions within the amendment:
   the container is skipped and not counted, the same treatment as an exec
   failure on the status probe (#137, Tenets 1 and 7). A body that can be
   fetched but is empty or does not match is a real failure.
+- **A settle window after a restart.** A service behind a body-match rule
+  usually recovers a little after the tunnel does (a torrent client has to
+  renegotiate its forwarded port), so judging it on the first look would report
+  a fix that works as "still failing". During post-restart re-verification only,
+  a failing rule that has `match=` is retried once per `CHECK_INTERVAL` for up
+  to `APP_CHECK_SETTLE_SECONDS` (default 180, `0` disables) before the failure
+  stands. Rules without `match=`, and the normal per-loop evaluation, are
+  unchanged. A failure detail says whether the body was empty or how many bytes
+  it held, so a failed fetch reads differently from a real mismatch.
 - **The rule key includes the regex** when one is set, so changing `match=` on
   a live-reloaded rule starts a clean streak, and two rules differing only in
   `match=` are distinct. Rules without it keep their old key.
@@ -224,4 +236,6 @@ Decisions within the amendment:
   considerably and inherits the heterogeneity problem described above. A
   regex over a bounded response body covers the status-endpoint case without
   either.
-
+- **Prerequisite for the qBittorrent example.** The WebUI setting "Bypass
+  authentication for clients on localhost" must be enabled; otherwise the API
+  answers 403 and the rule fails on status before the body is read.

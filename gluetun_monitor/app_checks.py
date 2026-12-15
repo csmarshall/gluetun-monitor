@@ -32,6 +32,9 @@ from .sites import DEFAULT_ROLE, SiteSpec, parse_entry, strip_inline_comment, tr
 MAX_BODY_BYTES = 65536
 
 _MATCH_OPTION = "|match="
+# An option that was written AFTER match= is swallowed into the regex; catch the
+# unmistakable shape of that mistake rather than silently dropping the option.
+_SWALLOWED_OPTION_RE = re.compile(r"\|\s*(?:timeout|tries|failures|role)\s*=", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,10 +108,20 @@ def parse_line(raw: str) -> tuple[AppCheckRule | None, list[str]]:
         rest = rest[:idx]
         if not match_str:
             return None, [f"Ignoring app-check rule {pattern_str!r}: empty match= regex"]
+        if _SWALLOWED_OPTION_RE.search(match_str):
+            return None, [
+                f"Ignoring app-check rule {pattern_str!r}: an option follows match= — "
+                f"match= must be the last option (it takes the rest of the line)"
+            ]
         try:
             match = re.compile(match_str)
         except re.error as exc:
             return None, [f"Ignoring app-check rule {pattern_str!r}: invalid match regex {match_str!r}: {exc}"]
+        if match.search("") is not None:
+            return None, [
+                f"Ignoring app-check rule {pattern_str!r}: match regex {match_str!r} "
+                f"matches the empty string, so it could never fail"
+            ]
     spec, warnings = parse_entry(rest)
     if spec is None:
         return None, [f"app-check rule {pattern_str!r} has no URL"]

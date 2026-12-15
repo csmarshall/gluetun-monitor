@@ -26,7 +26,7 @@
 #   passes only if the status is < 400 AND the regex is found in the first 64 KiB
 #   of the body. It takes the REST of the line (so the regex may contain "|"),
 #   which means it must be the LAST option. An invalid or empty regex rejects the
-#   rule. A "#" preceded by whitespace starts a comment, even inside the regex —
+#   rule, as does a regex that matches the empty string. A "#" preceded by whitespace starts a comment, even inside the regex —
 #   write \x23 for a literal one. Needs sh and head in the matched container.
 # - A rule that breaches restarts Gluetun through the same path a root-site
 #   failure does, and is re-verified against the same rule afterward — not
@@ -40,6 +40,10 @@
 #
 # Body match: a dependent whose own service can be dead while the tunnel, DNS and
 # every site stay healthy. qBittorrent reports "firewalled" on its transfer-info
-# endpoint when its forwarded port is not reachable; require "connected":
+# endpoint when its forwarded port is not reachable; require "connected".
+# Prerequisite: in qBittorrent's WebUI settings, enable "Bypass authentication
+# for clients on localhost", otherwise the API answers 403 and the rule fails
+# on status. A body-match rule is also re-checked for up to
+# APP_CHECK_SETTLE_SECONDS after a gluetun restart before it counts as failing.
 #
 # ^qbittorrent$        http://localhost:8080/api/v2/transfer/info|match="connection_status":"connected"

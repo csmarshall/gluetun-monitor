@@ -35,6 +35,7 @@ timeout model fits together. For a runnable starting point see
 | `DEPENDENT_ADVISORY_WINDOW` | `86400` | Window (seconds) for the dependent-flapping advisory |
 | `DEPENDENT_ADVISORY_MIN_REMEDIATIONS` | `5` | Remediations of one dependent in the window before it's flagged as flapping |
 | [`APP_CHECKS_FILE`](#app-checks--per-dependent-http-status-checks) | `/config/app-checks.conf` | Optional rule file: `<container-name-regex> <url>[\|match=<regex>]` per line, checked from inside matching dependents. A 4xx/5xx (or no response), or a body that misses `match=`, gates a Gluetun restart. Off by default (missing file = no-op) |
+| `APP_CHECK_SETTLE_SECONDS` | `180` | Post-restart re-verify window for app-check rules that have `\|match=`: retried once per `CHECK_INTERVAL` for up to this long before "still failing". `0` disables the window |
 | [`DEPENDENT_APP_CHECK_FAILURES`](#app-checks--per-dependent-http-status-checks) | *(= `FAIL_THRESHOLD`)* | Consecutive-loop failures before an app-check rule gates a restart; overridable per rule with `\|failures=N` |
 | `AUTO_RECREATE` | `1` | Recreate a dependent stranded by a Gluetun recreate (id changed). Set `0` to disable → such a dependent is reported FAILED instead |
 | `DNS_WAIT_TIMEOUT` | `30` | Max seconds to wait for Gluetun DNS to stabilize after a restart |
@@ -453,10 +454,15 @@ running dependent whose name matches:
   a status code alone never shows. Details:
   - `match=` takes the **rest of the line**, so the regex may contain `|`
     (alternation); the consequence is that it must be the **last** option.
+  - The qBittorrent example needs **Bypass authentication for clients on
+    localhost** enabled in its WebUI settings; without it the API answers 403
+    and the rule fails on status before the body is ever read.
   - Only the first 64 KiB of the body is read (the cap is applied inside the
     container) and searched; the regex is a Python `re.search`.
   - An empty or invalid regex rejects the whole rule at load, the same as a bad
-    container regex or URL. As elsewhere in the file, a `#` preceded by
+    container regex or URL. So does a regex that matches the empty string (it
+    could never fail), and one with another option written after it (that
+    option would be swallowed into the regex). As elsewhere in the file, a `#` preceded by
     whitespace starts a comment, so write `\x23` for a literal one.
   - The body is fetched with a second request, only after the status check
     passed, using `sh` and `head` in the matched container. If those are missing
@@ -464,7 +470,15 @@ running dependent whose name matches:
     exec failure. A body that can't be fetched or is empty after a good status
     is a mismatch.
   - A mismatch is a real failure: same consecutive-failure threshold, same
-    gluetun restart, same re-verification against the rule afterwards.
+    gluetun restart, same re-verification against the rule afterwards. The log
+    and notification say whether the body was empty or how many bytes it was,
+    so a failed fetch is distinguishable from a real mismatch.
+  - **Settle window.** After a restart, the re-verify of a rule *with*
+    `match=` retries once per `CHECK_INTERVAL` for up to
+    `APP_CHECK_SETTLE_SECONDS` before declaring "still failing", because the
+    service behind it (a client renegotiating its forwarded port, say) usually
+    comes back a little after the tunnel does. Rules without `match=` re-verify
+    exactly as before.
 - **A rule that just crossed its consecutive-failure threshold restarts
   gluetun** through the exact same path a root-site breach does — one restart
   mechanism, one re-verify, one notification, whichever triggered it. The restart

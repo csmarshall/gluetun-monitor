@@ -597,7 +597,9 @@ class Monitor:
         self._app_check_rules = rules
         return rules
 
-    def _run_app_check_rule(self, rule: AppCheckRule, matched: list[str]) -> tuple[bool, str]:
+    def _run_app_check_rule(
+        self, rule: AppCheckRule, matched: list[str], *, settle: bool = False
+    ) -> tuple[bool, str]:
         """Serially probe ``rule.spec.url`` inside each of ``matched`` (sorted),
         short-circuiting on the first REAL failure: the question is "can *any*
         matched container not reach this site," so once one has failed the rest
@@ -613,7 +615,28 @@ class Monitor:
         specific exit). A container whose exec itself failed is skipped, not
         counted — that is a fault on the monitor's own exec path, never evidence
         the site is blocked (#137, Tenets 1 and 7).
+
+        ``settle`` (post-restart re-verify only): a rule with ``|match=`` that
+        fails is re-run once per ``CHECK_INTERVAL`` for up to
+        ``APP_CHECK_SETTLE_SECONDS`` before the failure stands, since the service
+        behind it may need time to come back after gluetun does. Rules without
+        ``match=`` never settle.
         """
+        failed, detail = self._run_app_check_once(rule, matched)
+        if settle and failed and rule.match is not None:
+            for _ in range(self.config.app_check_settle_seconds // self.config.check_interval):
+                self.log.info(
+                    f"app-check rule {rule.pattern_str!r} still failing ({detail}); "
+                    f"settling {self.config.check_interval}s before re-checking"
+                )
+                self._sleep(self.config.check_interval)
+                failed, detail = self._run_app_check_once(rule, matched)
+                if not failed:
+                    break
+        return failed, detail
+
+    def _run_app_check_once(self, rule: AppCheckRule, matched: list[str]) -> tuple[bool, str]:
+        """One pass of ``rule`` over ``matched`` (see :meth:`_run_app_check_rule`)."""
         timeout = rule.spec.timeout if rule.spec.timeout is not None else self.config.timeout
         tries = rule.spec.tries if rule.spec.tries is not None else self.config.wget_tries
         for name in matched:
@@ -645,7 +668,10 @@ class Monitor:
                         f"[{tag}] ok: HTTP {result.http_code}, body matched ({rule.spec.url})"
                     )
                     continue
-                detail = f"HTTP {result.http_code}, body did not match {rule.match_str!r}"
+                size = "body was empty" if not body else f"body was {len(body)} bytes"
+                detail = (
+                    f"HTTP {result.http_code}, body did not match {rule.match_str!r} ({size})"
+                )
                 self.log.warn(f"[{tag}] fail: {rule.spec.url} ({detail})")
                 return True, f"{name}: {detail}"
             detail = f"HTTP {result.http_code}" if result.http_code != "N/A" else result.reason
@@ -653,7 +679,7 @@ class Monitor:
             return True, f"{name}: {detail}"
         return False, ""
 
-    def check_dependent_app(self, dependents: list[str]) -> list[str]:
+    def check_dependent_app(self, dependents: list[str], *, settle: bool = False) -> list[str]:
         """Evaluate every ``app-checks.conf`` rule against the current dependent
         set. Returns attribution strings for rules that just crossed their
         consecutive-failure threshold — folded by the caller into the same
@@ -687,7 +713,7 @@ class Monitor:
             self._app_check_no_match_streak.pop(rule.key, None)
             self._warned_app_check_no_match.discard(rule.key)
 
-            failed, detail = self._run_app_check_rule(rule, matched)
+            failed, detail = self._run_app_check_rule(rule, matched, settle=settle)
             threshold = (
                 rule.spec.failures
                 if rule.spec.failures is not None
@@ -1440,7 +1466,7 @@ class Monitor:
         # restart — declaring "recovered" there would be exactly the fake-green
         # Tenet 7 forbids (ADR-0018). Skipped when gluetun itself is unprobeable
         # below: nothing else is evaluated on that path either.
-        reverify_app_breached = [] if reverify.unprobeable else self.check_dependent_app(dependents_now)
+        reverify_app_breached = [] if reverify.unprobeable else self.check_dependent_app(dependents_now, settle=True)
         if reverify.unprobeable:
             # We restarted, but now nothing can be probed — we do NOT know whether it
             # recovered. An empty breach list here is absence of evidence, not proof of
