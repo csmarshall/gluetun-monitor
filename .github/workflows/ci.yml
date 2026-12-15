@@ -100,6 +100,12 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           pip-audit
 
+      - name: pip-audit the shipped lock (#214)
+        # The audit above scans a fresh `pip install -e .`, which resolves the newest
+        # transitives, so it never saw the pins the image actually installs. Audit
+        # requirements.lock itself; --disable-pip because every pin is hashed.
+        run: pip-audit -r requirements.lock --require-hashes --disable-pip
+
       - name: Pytest (incl. differential vs. legacy bash)
         # Floor is set below the current ~99% so a real regression fails the build
         # without flaking on trivial churn. `not integration` excludes the
