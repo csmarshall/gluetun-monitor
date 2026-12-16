@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.0](https://github.com/csmarshall/gluetun-monitor/compare/v2.7.5...v2.8.0) (2026-12-16)
+
+
+### Added
+
+* **app-check:** optional response-body match ([#176](https://github.com/csmarshall/gluetun-monitor/issues/176)) ([#221](https://github.com/csmarshall/gluetun-monitor/issues/221)) ([0325f8f](https://github.com/csmarshall/gluetun-monitor/commit/0325f8fe2c74881ea09ecd6a6a8e3f844573268e))
+
+
+### Fixed
+
+* **deps:** rebuild on updated python:3.14-slim base (sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e) ([d8a08c1](https://github.com/csmarshall/gluetun-monitor/commit/d8a08c1dbf7ef1d91d82e50684eb84bf24344666))
+* **deps:** upgrade locked certifi, urllib3, oauthlib past known advisories; audit the lock in CI ([#214](https://github.com/csmarshall/gluetun-monitor/issues/214)) ([#220](https://github.com/csmarshall/gluetun-monitor/issues/220)) ([9acb840](https://github.com/csmarshall/gluetun-monitor/commit/9acb84051e0e0e160f86f782a9538ed80a690385))
+
+
+### Dependencies
+
+* bump apprise from 1.13.1 to 2.3.0 ([#213](https://github.com/csmarshall/gluetun-monitor/issues/213)) ([764b0dc](https://github.com/csmarshall/gluetun-monitor/commit/764b0dc0a246a8694d327698a44ed0760ca33713))
+* bump apprise from 2.3.0 to 2.4.0 ([#219](https://github.com/csmarshall/gluetun-monitor/issues/219)) ([eadd39c](https://github.com/csmarshall/gluetun-monitor/commit/eadd39cc8e753d054afa2dafce5c7d09ec43ca54))
+* bump ruff from 0.17.6 to 0.17.7 ([#218](https://github.com/csmarshall/gluetun-monitor/issues/218)) ([f26666c](https://github.com/csmarshall/gluetun-monitor/commit/f26666c209a3ec54892573721953ba272a88360e))
+
+
+### CI / tooling
+
+* bump googleapis/release-please-action from 5.0.0 to 5.0.2 ([#217](https://github.com/csmarshall/gluetun-monitor/issues/217)) ([9bdef15](https://github.com/csmarshall/gluetun-monitor/commit/9bdef1551d1c3d026f6a6352d02789d743fe1be3))
+* fix SC2337 grep -q pipe races in the legacy script ([#215](https://github.com/csmarshall/gluetun-monitor/issues/215)) ([0a1b3e9](https://github.com/csmarshall/gluetun-monitor/commit/0a1b3e97e6a85d92d41b7d9dd1e6ce6d0308b87a))
+* regenerate requirements.lock on Dependabot runtime-dep PRs ([#165](https://github.com/csmarshall/gluetun-monitor/issues/165)) ([#222](https://github.com/csmarshall/gluetun-monitor/issues/222)) ([869799e](https://github.com/csmarshall/gluetun-monitor/commit/869799ec9d7672391995cdcb41f7cc7605c32f39))
+
 ## [2.7.5](https://github.com/csmarshall/gluetun-monitor/compare/v2.7.4...v2.7.5) (2026-11-30)
 
 
