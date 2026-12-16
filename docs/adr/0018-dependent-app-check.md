@@ -266,11 +266,15 @@ throttles dependent remediation, not the gluetun restart.
   whose re-verify still shows a rule failing increments that rule's count, and
   the rule is then **held** for a window that doubles with each such restart,
   using ADR-0016's formula (`min(max(2, prev*2), cap_loops)`, a positive cap
-  below one interval floors to 1 loop). While the window is open, the rule
-  crossing its threshold is logged and left out of the breach list; its
-  failure counter keeps counting, so a rule that is still failing restarts
-  gluetun in the first loop after the window closes. State is a small
-  in-memory dict keyed by the rule key (`pattern -> url`), never persisted.
+  below one interval floors to 1 loop). The first window is never shorter than
+  the rule's own threshold (`|failures=` or the global default, at least 2)
+  and later windows double from there, so the backoff can never restart
+  gluetun more often than `APP_CHECK_BACKOFF_CAP=0` does. While the window is
+  open, the rule crossing its threshold is logged and left out of the breach
+  list; its failure counter keeps counting, so a rule that is still failing
+  restarts gluetun in the first loop after the window closes. State is a small
+  in-memory dict keyed by the rule key (`pattern -> url`, plus `match=` when
+  set), never persisted.
 - **It gates the trigger, never the verification.** Probes run every loop, the
   dependent phase runs on held loops, and the post-restart re-verify
   (including its settle window) evaluates every rule, held ones included.
@@ -293,6 +297,15 @@ throttles dependent remediation, not the gluetun restart.
   set), the same identity the failure counter uses, so editing any of them is
   a different rule and starts clean, while reordering unrelated lines keeps
   it.
+
+- **Edges, by design.** A rule that passes inside every re-verify (the
+  provider unblocks briefly after each restart) never backs off, because only
+  a rule still failing after a restart is counted. A failed restart, or a
+  re-verify that cannot probe, does not start a backoff either. A
+  root-triggered restart that leaves a held rule failing also grows that
+  rule's window. Backoff state for a rule that currently matches no running
+  dependent persists, with its failure counter, until the rule passes or is
+  removed.
 
 This is the second bounded exception to Tenet 9, after ADR-0016: it backs off
 a repeat that is known not to be helping, bounded by a cap and by an off

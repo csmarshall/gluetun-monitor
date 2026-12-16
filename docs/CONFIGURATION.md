@@ -489,7 +489,9 @@ running dependent whose name matches:
     exactly as before.
 - **A breach a restart cannot cure backs off.** If a restart's re-verify still
   shows a rule failing, that rule is held for a window that doubles with each such
-  restart (2, 4, 8, ... loops, capped at `APP_CHECK_BACKOFF_CAP`, default 3600 s),
+  restart (starting at the rule's own failure threshold, at least 2 loops, and
+  capped at `APP_CHECK_BACKOFF_CAP`, default 3600 s; never shorter than the
+  threshold, so it cannot restart more often than with the backoff off),
   and restarts gluetun again in the first loop after the window if it is still
   failing. Probing, the dependent phase and the re-verify carry on as usual, so a
   rule that passes again resets its backoff and a restart is never reported
