@@ -20,6 +20,10 @@ name: Dependabot auto-merge
 #     each is exercised for real by a required check (docker by the real-daemon
 #     job #24; apprise by the localhost-sink test #22), so a regression turns CI
 #     red and green means runtime-safe
+#     Dependabot only edits pyproject.toml, so these PRs start out red on the stale
+#     requirements.lock gates; dependabot-lock-regen.yml regenerates the lock and
+#     pushes it to the PR branch (with a PAT, so checks re-run) and that is what lets
+#     them reach green and merge (#165)
 #   • github-actions
 # Held for human review (never auto-merged):
 #   • any MAJOR bump

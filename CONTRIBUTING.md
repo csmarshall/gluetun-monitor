@@ -96,6 +96,20 @@ nothing merges on red. Auto-merge covers (patch/minor only): dev tooling
 **`docker`** and **`apprise`** — those last two are safe to auto-merge because each
 is exercised for real by a required check (docker by the real-daemon integration
 job #24, apprise by the localhost-sink test #22), so a regression turns CI red.
+
+Dependabot only edits `pyproject.toml`, so a `docker`/`apprise` bump arrives with a
+stale hashed `requirements.lock` and fails the lock gates. The
+`dependabot-lock-regen` workflow fixes that: when a Dependabot PR changes the exact
+runtime pins, it runs `scripts/regen-lock.sh` (same container and pip-tools as the
+lock audit) and pushes a `deps: regenerate requirements.lock` commit to the PR
+branch, after which the checks re-run and auto-merge proceeds as above. The push
+uses a personal access token because a `GITHUB_TOKEN` push does not trigger
+workflows. The token is the **Dependabot** secret `DEPENDABOT_LOCK_TOKEN` (a
+fine-grained PAT with Contents read/write on this repo; Dependabot-triggered runs
+cannot see ordinary Actions secrets). If it is missing the workflow fails with
+instructions; the fallback is `./scripts/regen-lock.sh` and a manual push. Dependabot
+may decline to rebase a branch that carries a commit it did not author; use
+`@dependabot recreate` and the workflow will regenerate the lock again.
 These always get a human:
 
 - any **major** version bump;
