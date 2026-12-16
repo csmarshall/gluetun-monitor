@@ -56,11 +56,11 @@ class Env:
         self.stream = io.StringIO()
         self.notifier = FakeNotifier()
         cfg.setdefault("app_check_settle_seconds", 0)
+        cfg.setdefault("dependent_app_check_failures", 2)
         self.cfg = Config(
             config_file=str(sites),
             gluetun_container="gluetun",
             app_checks_file=str(self.rule_file),
-            dependent_app_check_failures=2,
             fail_threshold=2,
             check_interval=30,
             dns_wait_timeout=2,
@@ -288,3 +288,91 @@ def test_editing_match_is_a_different_rule_and_starts_clean(tmp_path: Path) -> N
     env.rule_file.write_text(f"^dep-.*$ {PROVIDER}|match=ok\n")
     env.run(1)
     assert RULE_KEY not in env.m._app_backoff
+
+
+def test_root_restart_during_open_window_never_reports_recovered(tmp_path: Path) -> None:
+    """Tenet 7 headline: a root-triggered restart that cures only the root site must
+    still re-verify a HELD rule, so it is never reported recovered (#223)."""
+    env = Env(tmp_path)
+    orig = env.fake.on_exec
+
+    def handler(name: str, cmd: list[str]) -> ExecResult:
+        if cmd and cmd[-1] == ROOT and env.root_failing and len(env.fake.restarted) >= 3:
+            return ExecResult(0, "  HTTP/1.1 200 OK\n")  # the 3rd restart cures ROOT only
+        return orig(name, cmd)
+
+    env.fake.on_exec = handler
+    env.run(5)  # rule restarts at 2 and 5 (window now 4)
+    assert env.restart_loops == [2, 5]
+    env.root_failing = True
+    env.run(2)  # root fails on loops 6-7; loop 7 restarts while the rule is still held
+    assert env.restart_loops == [2, 5, 7]
+    assert "gluetun-recovered" not in env.notifier.event_keys()
+    assert env.m.alerts.is_active("gluetun-unrecovered")
+    assert env.m._app_backoff[RULE_KEY].consecutive == 3
+
+
+def test_held_loop_rereport_carries_the_next_attempt_note(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.run(2)
+    seen: list[str] = []
+    real = env.m._problem
+
+    def spy(key: str, tier: str, title: str, body: str) -> None:
+        if key == "gluetun-unrecovered":
+            seen.append(body)
+        real(key, tier, title, body)
+
+    env.m._problem = spy  # type: ignore[method-assign]
+    env.run(1)  # loop 3 is held: _reconcile_unrecovered re-reports
+    assert seen
+    assert all("next gluetun restart for this rule" in b for b in seen)
+
+
+@pytest.mark.parametrize("threshold", [2, 3, 4, 6, 10])
+def test_backoff_never_restarts_more_often_than_without_it(
+    tmp_path: Path, threshold: int
+) -> None:
+    def gaps(cap: int, sub: str) -> list[int]:
+        d = tmp_path / sub
+        d.mkdir()
+        env = Env(d, dependent_app_check_failures=threshold, app_check_backoff_cap=cap)
+        env.run(threshold * 12)
+        loops = env.restart_loops
+        return [b - a for a, b in zip([0, *loops], loops, strict=False)]
+
+    off, on = gaps(0, "off"), gaps(3600, "on")
+    assert len(on) >= 3
+    for i, g in enumerate(on):
+        assert g >= off[i], (threshold, off, on)
+
+
+def test_per_rule_failures_override_sets_the_first_window_floor(tmp_path: Path) -> None:
+    env = Env(tmp_path, rule=f"^dep-.*$ {PROVIDER}|failures=6\n")
+    env.run(30)
+    assert env.restart_loops[0] == 6
+    assert env.restart_loops[1] - env.restart_loops[0] >= 6
+
+
+def test_recovered_path_keeps_counter_consistent_with_backoff(tmp_path: Path) -> None:
+    """A backed-off rule that matches no running dependent keeps its counter when a
+    root-triggered restart recovers, so counter and backoff entry stay consistent."""
+    env = Env(tmp_path)
+    env.run(3)  # rule backing off
+    assert env.m.app_check_failures.get(RULE_KEY) >= 2
+    env.fake.remove("dep-1", volumes=False)  # the rule now matches nothing
+    env.root_failing = True
+    env.run(1)
+    env.root_failing = True
+    orig = env.fake.on_exec
+
+    def cure(name: str, cmd: list[str]) -> ExecResult:
+        if cmd and cmd[-1] == ROOT and len(env.fake.restarted) >= 2:
+            return ExecResult(0, "  HTTP/1.1 200 OK\n")
+        return orig(name, cmd)
+
+    env.fake.on_exec = cure
+    env.run(1)
+    assert "gluetun-recovered" in env.notifier.event_keys()
+    assert RULE_KEY in env.m._app_backoff
+    assert env.m.app_check_failures.get(RULE_KEY) >= 2
