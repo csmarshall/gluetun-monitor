@@ -133,7 +133,8 @@ def _announce_banner(config: Config, logger: Logger) -> None:
         f"Config: CHECK_INTERVAL={config.check_interval}s, TIMEOUT={config.timeout}s, "
         f"FAIL_THRESHOLD={config.fail_threshold}, "
         f"DEPENDENT_CONTAINER_FAILURES={config.dependent_container_failures}, "
-        f"AUTO_RECREATE={int(config.auto_recreate)}"
+        f"AUTO_RECREATE={int(config.auto_recreate)}, "
+        f"APP_CHECK_BACKOFF_CAP={config.app_check_backoff_cap}s"
     )
     logger.info(f"Monitoring container: {config.gluetun_container}")
     if config.dry_run:
