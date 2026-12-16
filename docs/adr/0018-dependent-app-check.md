@@ -122,8 +122,11 @@ that crosses its threshold is folded into the same `breached` list
 `app-check[<pattern>] (<container>: <detail>)`), so it flows through the
 single existing restart-and-reverify machinery in `monitor.py`'s main loop
 unchanged: one attribution log line, one notification body, one
-`_unrecovered_sites` hold on failure. No second restart path to keep in sync
-with the first.
+`_unrecovered_sites` hold on failure. The hold is keyed on stable ids (root
+site URLs and `AppCheckRule.key`), not on the attribution string, and stays
+until each rule's failure counter has genuinely cleared, so a still-failing
+rule never produces a false "resolved" on `gluetun-unrecovered`. No second
+restart path to keep in sync with the first.
 
 **Post-restart re-verification includes the triggering app-check rule(s).**
 ADR-0003's re-verify-before-declaring-recovered discipline exists precisely

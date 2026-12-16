@@ -136,3 +136,120 @@ def test_unrecovered_hold_survives_monitor_restart(tmp_path: Path) -> None:
 
     assert "resolve:gluetun-unrecovered" not in notifier_b.event_keys()
     assert mon_b.alerts.is_active("gluetun-unrecovered")
+
+
+# ----- #223: an app-check rule that keeps failing must hold the alert too -----
+
+RULE_LINE = "^dep-.*$ https://provider.example"
+RULE_KEY = "^dep-.*$ -> https://provider.example"
+
+
+def _app_monitor(tmp_path: Path, notifier: FakeNotifier, state: dict, **cfg_over):
+    """Healthy root sites; one app-check rule (threshold 2) whose probe fails while
+    ``state["block"]`` is set. ``state["deps"]`` toggles whether a dependent exists."""
+    conf = tmp_path / "sites.conf"
+    conf.write_text(f"{GOOD}\n")
+    rules = tmp_path / "app-checks.conf"
+    if not rules.exists():
+        rules.write_text(RULE_LINE + "\n")
+
+    fake = FakeDockerClient()
+    fake.add_container("gluetun", id=GLUETUN_ID, health="healthy")
+    fake.add_container("dep-1", network_mode=f"container:{GLUETUN_ID}")
+
+    def handler(name: str, cmd: list[str]) -> ExecResult:
+        if cmd and cmd[0] == "nslookup":
+            return ExecResult(0, "")
+        if name == "dep-1" and any("provider.example" in c for c in cmd) and state["block"]:
+            return ExecResult(8, "  HTTP/1.1 403 Forbidden\n")
+        return ExecResult(0, "  HTTP/1.1 200 OK\n")
+
+    fake.on_exec = handler
+    cfg = Config(
+        config_file=str(conf),
+        app_checks_file=str(rules),
+        gluetun_container="gluetun",
+        fail_threshold=2,
+        dependent_app_check_failures=2,
+        dns_wait_timeout=2,
+        advisory_min_restarts=1000,
+        **cfg_over,
+    )
+    mon = Monitor(
+        fake, cfg, Logger(log_file=None, stream=io.StringIO()),
+        rng=random.Random(0), sleep=lambda _s: None,
+        stats=SiteStatsStore(None), notifier=notifier,
+    )
+    return mon, fake
+
+
+def test_app_check_unrecovered_does_not_false_resolve(tmp_path: Path) -> None:
+    notifier = FakeNotifier()
+    state = {"block": True}
+    mon, _ = _app_monitor(tmp_path, notifier, state)
+
+    mon.run_once()  # rule 1/2
+    mon.run_once()  # rule 2/2 -> restart -> re-verify fails -> unrecovered
+    assert mon.alerts.is_active("gluetun-unrecovered")
+    assert notifier.event_keys().count("gluetun-unrecovered") == 1
+
+    mon.run_once()  # rule 1/2 again (counters reset): must HOLD, not resolve
+    assert mon.alerts.is_active("gluetun-unrecovered")
+    assert "resolve:gluetun-unrecovered" not in notifier.event_keys()
+
+    state["block"] = False  # rule finally passes: exactly one resolve
+    mon.run_once()
+    mon.run_once()
+    keys = notifier.event_keys()
+    assert keys.count("resolve:gluetun-unrecovered") == 1, keys
+    assert keys.count("gluetun-unrecovered") == 1, keys
+
+
+def test_app_check_hold_survives_monitor_restart(tmp_path: Path) -> None:
+    state = {"block": True}
+    notify_file = str(tmp_path / "notify-state.json")
+    kw = {"apprise_urls": ("json://localhost",), "notify_state_file": notify_file}
+
+    mon_a, _ = _app_monitor(tmp_path, FakeNotifier(), state, **kw)
+    mon_a.run_once()
+    mon_a.run_once()
+    assert mon_a.alerts.is_active("gluetun-unrecovered")
+
+    notifier_b = FakeNotifier()
+    mon_b, _ = _app_monitor(tmp_path, notifier_b, state, **kw)
+    assert mon_b.alerts.is_active("gluetun-unrecovered")
+    assert mon_b._unrecovered_sites == set()
+
+    mon_b.run_once()  # rule 1/2 -> adopt the failing rule key, hold
+    assert "resolve:gluetun-unrecovered" not in notifier_b.event_keys()
+    assert mon_b.alerts.is_active("gluetun-unrecovered")
+    assert mon_b._unrecovered_sites == {RULE_KEY}
+
+
+def test_app_check_hold_survives_dependent_stopping(tmp_path: Path) -> None:
+    """A held rule that matches no dependent this loop is not evidence of recovery."""
+    notifier = FakeNotifier()
+    state = {"block": True}
+    mon, _ = _app_monitor(tmp_path, notifier, state)
+    mon.run_once()
+    mon.run_once()
+    assert mon.alerts.is_active("gluetun-unrecovered")
+
+    mon._resolve_dependents = lambda: []  # type: ignore[method-assign]
+    mon.run_once()
+    assert mon.alerts.is_active("gluetun-unrecovered")
+    assert "resolve:gluetun-unrecovered" not in notifier.event_keys()
+
+
+def test_removed_app_check_rule_clears_hold(tmp_path: Path) -> None:
+    notifier = FakeNotifier()
+    state = {"block": True}
+    mon, _ = _app_monitor(tmp_path, notifier, state)
+    mon.run_once()
+    mon.run_once()
+    assert mon.alerts.is_active("gluetun-unrecovered")
+
+    (tmp_path / "app-checks.conf").write_text("# no rules\n")
+    mon.run_once()  # rule gone: nothing left to hold on -> resolves like a removed site
+    assert not mon.alerts.is_active("gluetun-unrecovered")
+    assert notifier.event_keys().count("resolve:gluetun-unrecovered") == 1

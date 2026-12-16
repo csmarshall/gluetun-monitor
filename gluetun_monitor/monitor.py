@@ -228,6 +228,10 @@ class Monitor:
         # its own consecutive-failure streak independently.
         self.app_check_failures = Counter()
         self._app_check_rules: list[AppCheckRule] = []
+        # Rule keys that crossed their threshold in the LAST check_dependent_app()
+        # call — the stable ids the gluetun-unrecovered hold keys on (#223); the
+        # returned attribution strings are for humans only.
+        self._last_app_breached_keys: list[str] = []
         # Last-seen rule set (key -> rule), for the "rules changed" live-reload log
         # — None until the first load, mirroring _last_specs.
         self._last_app_check_rules: dict[str, AppCheckRule] | None = None
@@ -708,6 +712,7 @@ class Monitor:
         never resolves to a running container.
         """
         breached: list[str] = []
+        self._last_app_breached_keys = []
         for rule in self._load_app_check_rules():
             matched = sorted(d for d in dependents if rule.pattern.search(d))
             if not matched:
@@ -737,6 +742,7 @@ class Monitor:
                 count = self.app_check_failures.fail(rule.key)
                 if count >= threshold:
                     breached.append(f"app-check[{rule.pattern_str}] ({detail})")
+                    self._last_app_breached_keys.append(rule.key)
             else:
                 self.app_check_failures.reset(rule.key)
         return breached
@@ -1402,6 +1408,7 @@ class Monitor:
         # endpoint while the tunnel itself is perfectly healthy.
         dependents_now = self._resolve_dependents()
         app_breached = self.check_dependent_app(dependents_now)
+        app_breached_keys = list(self._last_app_breached_keys)
         breached = check.breached + app_breached
         if not breached:
             # Keep the flaky-site advisory current on HEALTHY loops too (#75):
@@ -1415,12 +1422,20 @@ class Monitor:
             # loop is sub-threshold ("not breached") even while the triggering site
             # is still down. That mechanical dip used to auto-resolve an active
             # gluetun-unrecovered alert — a false "recovered". Hold it until the
-            # sites that triggered it have OBSERVABLY cleared this loop. Scoped to
-            # root sites only (ADR-0018 defers app-checks from stats/this alert —
-            # app_check_failures is its own self-sustaining consecutive signal).
+            # sites that triggered it have OBSERVABLY cleared this loop. Root sites
+            # are held by URL, app-check rules by AppCheckRule.key (#223) — never by
+            # the human attribution string. A rule counts as failing while its
+            # counter is > 0, or while it is held and matched no dependent this loop
+            # (nothing to test is not a pass); a rule removed from the file has no
+            # entry in the current rule set and so stops holding.
             failing_now = {
                 url for url in sites
                 if self.site_failures.get(url) > 0 and self._role_of(url) != "advisory"
+            }
+            failing_now |= {
+                r.key for r in self._app_check_rules
+                if self.app_check_failures.get(r.key) > 0
+                or (r.key in self._unrecovered_sites and r.key in self._app_check_no_match_streak)
             }
             self._reconcile_unrecovered(failing_now)
             # Gluetun is up — proceed straight to the dependent phase (the #20 fix:
@@ -1467,7 +1482,8 @@ class Monitor:
                 f"Was failing on {', '.join(breached)}; restarted but it did not come back "
                 f"healthy — manual intervention may be required.",
             )
-            self._unrecovered_sites = set(breached)  # #106: hold until these clear
+            # #106: hold until these clear (stable ids: root URLs + rule keys, #223)
+            self._unrecovered_sites = set(check.breached) | set(app_breached_keys)
             self.alerts.mark_incomplete()  # dependents were never evaluated (#74)
             return
 
@@ -1481,6 +1497,7 @@ class Monitor:
         # Tenet 7 forbids (ADR-0018). Skipped when gluetun itself is unprobeable
         # below: nothing else is evaluated on that path either.
         reverify_app_breached = [] if reverify.unprobeable else self.check_dependent_app(dependents_now, settle=True)
+        reverify_app_keys = [] if reverify.unprobeable else list(self._last_app_breached_keys)
         if reverify.unprobeable:
             # We restarted, but now nothing can be probed — we do NOT know whether it
             # recovered. An empty breach list here is absence of evidence, not proof of
@@ -1498,7 +1515,8 @@ class Monitor:
                 f"run, so recovery is unverified. Check the socket proxy's EXEC permission "
                 f"and its reachability, and that the container still has a usable wget.",
             )
-            self._unrecovered_sites = set(breached)  # #106: hold; we can't prove they cleared
+            # #106: hold; we can't prove they cleared
+            self._unrecovered_sites = set(check.breached) | set(app_breached_keys)
             self.alerts.mark_incomplete()  # dependents were never evaluated (#74)
             self._save_stats()
             return
@@ -1517,7 +1535,8 @@ class Monitor:
                 f"Restarted {self.config.gluetun_container} but it's still failing: "
                 f"{', '.join(reverify_breached)} — manual intervention may be required.",
             )
-            self._unrecovered_sites = set(reverify_breached)  # #106: hold until these clear
+            # #106: hold until these clear (stable ids, #223)
+            self._unrecovered_sites = set(reverify.breached) | set(reverify_app_keys)
             self.site_failures.reset_all()
             self.app_check_failures.reset_all()  # in-memory only (ADR-0006 Tenet 9) — same posture
             self.alerts.mark_incomplete()  # dependents left untouched = unevaluated (#74)
