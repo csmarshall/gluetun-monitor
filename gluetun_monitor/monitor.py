@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from .alert_state import AlertState
 from .app_checks import MAX_BODY_BYTES, AppCheckRule, load_rules_report, search_body
+from .backoff import next_backoff_loops
 from .connectivity import SiteResult, fetch_body, probe_site
 from .dependents import (
     classify_interfaces,
@@ -1225,14 +1226,8 @@ class Monitor:
         track.escalated = True
         # Doubling backoff per failed attempt, in loops, capped. cap=0 disables
         # the backoff (attempt every loop) but keeps the escalated alert.
-        cap_loops = self.config.wedge_backoff_cap // max(1, self.config.check_interval)
-        # A positive-but-small cap (< CHECK_INTERVAL) floors to 0 loops, which the
-        # code below reads as "backoff disabled" — the opposite of intent. Keep any
-        # positive cap throttling at >= 1 loop; only cap == 0 means disabled.
-        if self.config.wedge_backoff_cap > 0:
-            cap_loops = max(1, cap_loops)
-        track.backoff_loops = (
-            min(max(2, track.backoff_loops * 2), cap_loops) if cap_loops > 0 else 0
+        track.backoff_loops = next_backoff_loops(
+            track.backoff_loops, self.config.wedge_backoff_cap, self.config.check_interval
         )
         track.skip_remaining = track.backoff_loops
         track.body = self._wedged_body(dep, track, outcome)
