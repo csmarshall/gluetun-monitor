@@ -761,11 +761,7 @@ class Monitor:
             self._warned_app_check_no_match.discard(rule.key)
 
             failed, detail = self._run_app_check_rule(rule, matched, settle=settle)
-            threshold = (
-                rule.spec.failures
-                if rule.spec.failures is not None
-                else self.config.dependent_app_check_failures
-            )
+            threshold = self._app_rule_threshold(rule)
             if failed:
                 count = self.app_check_failures.fail(rule.key)
                 if count >= threshold:
@@ -788,6 +784,14 @@ class Monitor:
                     )
         return breached
 
+    def _app_rule_threshold(self, rule: AppCheckRule) -> int:
+        """Consecutive failures before ``rule`` gates a restart (per-rule ``|failures=``
+        override, else the global default).
+        """
+        if rule.spec.failures is not None:
+            return rule.spec.failures
+        return self.config.dependent_app_check_failures
+
     def _backoff_minutes(self, loops: int) -> int:
         """``loops`` expressed as whole minutes (min 1) for log and alert text."""
         return max(1, (loops * self.config.check_interval + 30) // 60)  # round half up
@@ -804,11 +808,15 @@ class Monitor:
         for key in keys:
             bo = self._app_backoff.setdefault(key, _AppBackoff())
             bo.consecutive += 1
-            bo.backoff_loops = next_backoff_loops(
-                bo.backoff_loops, cap, self.config.check_interval
+            rule = rules.get(key)
+            # The window is never shorter than the rule's own threshold: the counter is
+            # kept through a backoff, so a shorter window would restart sooner than the
+            # same rule does with the backoff off.
+            floor = max(2, self._app_rule_threshold(rule)) if rule is not None else 2
+            bo.backoff_loops = max(
+                next_backoff_loops(bo.backoff_loops, cap, self.config.check_interval), floor
             )
             bo.skip_remaining = bo.backoff_loops
-            rule = rules.get(key)
             label = rule.pattern_str if rule is not None else key
             nxt = bo.backoff_loops + 1
             self.log.warn(
@@ -1648,7 +1656,10 @@ class Monitor:
         )
         self._unrecovered_sites = set()  # #106: observed recovery — let the alert resolve
         self.site_failures.reset_all()
-        self.app_check_failures.reset_all()  # in-memory only (ADR-0006 Tenet 9) — same posture
+        # A rule still in backoff (e.g. matching no running dependent right now) keeps its
+        # counter, so counter and backoff entry stay consistent (#223).
+        # In-memory only (ADR-0006 Tenet 9) — same posture.
+        self.app_check_failures.reset_all(keep=list(self._app_backoff))
         # Re-inspect: a restart keeps the same id, but be robust if it was recreated.
         gluetun = self.client.inspect(self.config.gluetun_container) or gluetun
         self.run_dependent_phase(gluetun.id, sites, dependents_now)
