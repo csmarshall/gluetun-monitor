@@ -86,12 +86,12 @@ counters and restart-first, not elaborate state. State has to *earn* its place â
 and a few things since have: what Docker forgets across a monitor restart is
 persisted deliberately (site stats ADR-0008, alert lifecycle ADR-0012, dependent
 memory ADR-0014), and a *provably futile* repeat backs off (the wedged-dependent
-case #98) instead of hammering a doomed remediation every loop. The default stays
+case #98) instead of hammering a doomed remediation every loop, and a persistent app-check breach backs off the gluetun restart it keeps triggering (the second bounded exception, #223, ADR-0018 amendment). The default stays
 stateless and backoff-free; each exception is bounded and ADR-recorded, never the
 clever-fragile state this tenet warns against. Treat restart/recreate as the
 first-class repair, isolate the fault to the smallest unit (one container), and
 accept an occasional extra restart over state that can rot or mislead â€” a restart
-that fixes it beats a clever guess that might not. <sub>ADR-0005, 0006, 0008, 0012, 0014; #98; Recovery-Oriented Computing</sub>
+that fixes it beats a clever guess that might not. <sub>ADR-0005, 0006, 0008, 0012, 0014, 0016, 0018; #98, #223; Recovery-Oriented Computing</sub>
 
 ---
 

@@ -46,4 +46,10 @@
 # on status. A body-match rule is also re-checked for up to
 # APP_CHECK_SETTLE_SECONDS after a gluetun restart before it counts as failing.
 #
+# A rule that a gluetun restart does not clear backs off: it is held for a window
+# that doubles per restart (up to APP_CHECK_BACKOFF_CAP, default 3600 s; 0 turns
+# it off) before it may restart gluetun again, while still being probed every
+# loop. It is keyed on the rule itself (regex, url, match=), so editing a rule
+# starts it clean; restarting the monitor also clears it.
+#
 # ^qbittorrent$        http://localhost:8080/api/v2/transfer/info|match="connection_status":"connected"

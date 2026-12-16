@@ -46,6 +46,18 @@ glance what kind of container a line is about (`grep gateway:` / `grep dependent
 [2025-01-15 10:10:40] [INFO] Connectivity verified after restart
 ```
 
+## An app-check rule a restart did not clear (backoff)
+```
+[2025-01-15 10:20:00] [WARN] Gluetun unhealthy → restarting
+[2025-01-15 10:20:40] [WARN] Connectivity still failing after restart; leaving dependents untouched
+[2025-01-15 10:20:40] [WARN] app-check[^qbittorrent$] still failing after 1 restart(s); backing off - next gluetun restart for this rule in 3 loops (~2 min); probes continue
+[2025-01-15 10:21:10] [DEBUG] app-check[^qbittorrent$] held: backoff window open, 1 more loop(s) before the next gluetun restart for this rule (connection_status was "firewalled"); probes continue
+[2025-01-15 10:23:10] [INFO] app-check[^qbittorrent$] passing again; restart backoff reset
+```
+The WARN repeats with a longer window after each further restart that does not
+clear the rule (the window doubles up to `APP_CHECK_BACKOFF_CAP`). The DEBUG line
+appears on each held loop; the INFO line when the rule passes and its backoff resets.
+
 ## Dependent stranded by a Gluetun recreate (self-healed)
 ```
 [2025-01-15 11:00:00] [WARN] Remediating dependent qbittorrent: stranded loopback-only

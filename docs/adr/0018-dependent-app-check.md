@@ -251,3 +251,49 @@ Decisions within the amendment:
 - **Prerequisite for the qBittorrent example.** The WebUI setting "Bypass
   authentication for clients on localhost" must be enabled; otherwise the API
   answers 403 and the rule fails on status before the body is read.
+
+## Amendment: a persistent breach backs off its own restart trigger
+
+A breach that a restart cannot cure (a `match=` rule on a provider with no
+port forwarding, a block that follows the account rather than the exit) kept
+the rule above its threshold, so gluetun and every dependent were restarted
+every `threshold` loops with no cooldown, roughly 11 to 40 restarts an hour.
+The settle window only delays the re-verify; it never limited how often a
+restart could be triggered. ADR-0016's backoff did not apply either: it
+throttles dependent remediation, not the gluetun restart.
+
+- **Per-rule doubling backoff on the restart trigger.** A gluetun restart
+  whose re-verify still shows a rule failing increments that rule's count, and
+  the rule is then **held** for a window that doubles with each such restart,
+  using ADR-0016's formula (`min(max(2, prev*2), cap_loops)`, a positive cap
+  below one interval floors to 1 loop). While the window is open, the rule
+  crossing its threshold is logged and left out of the breach list; its
+  failure counter keeps counting, so a rule that is still failing restarts
+  gluetun in the first loop after the window closes. State is a small
+  in-memory dict keyed by the rule key (`pattern -> url`), never persisted.
+- **It gates the trigger, never the verification.** Probes run every loop, the
+  dependent phase runs on held loops, and the post-restart re-verify
+  (including its settle window) evaluates every rule, held ones included.
+  "Recovered" is still only reported once the triggering rule passes (Tenet
+  7), and `gluetun-unrecovered` stays active for as long as the rule fails;
+  its body names the next attempt.
+- **A root-site breach always restarts**, whatever any rule's backoff says. If
+  that restart's re-verify still shows a held rule failing, the rule's window
+  grows as it would after a rule-triggered restart.
+- **No signature reset** (unlike ADR-0016): a rule still failing after a
+  restart is itself the signature. The state drops when the rule passes a
+  probe (logged at INFO) or is removed from the file.
+- **Applies to every rule**, with or without `match=`. `APP_CHECK_BACKOFF_CAP`
+  is the ceiling in seconds (default 3600); `0` disables it and restores the
+  previous every-`threshold`-loops cadence exactly.
+- **Restarting the monitor is the reset lever.** The state is not persisted,
+  so a new process may restart gluetun once immediately for a rule that was
+  backing off; that one extra restart is accepted over persisting more state
+  (Tenet 9). The backoff follows the rule key (regex, URL and `match=` when
+  set), the same identity the failure counter uses, so editing any of them is
+  a different rule and starts clean, while reordering unrelated lines keeps
+  it.
+
+This is the second bounded exception to Tenet 9, after ADR-0016: it backs off
+a repeat that is known not to be helping, bounded by a cap and by an off
+switch, and it leaves the cheap self-healing path alone.

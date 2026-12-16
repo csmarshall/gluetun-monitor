@@ -146,6 +146,12 @@ until the sites that triggered it actually pass again — a site that is unreach
 through an otherwise-healthy tunnel (e.g. geo-blocked from the current exit) keeps
 the alert firing once, without a false "recovered" every restart cycle.
 
+When the sites still failing include an app-check rule that has already survived a
+restart, the body also says when gluetun will next be restarted for it (for example
+"next gluetun restart for this rule in about 5 loops (~3 min)"): the monitor backs
+that restart off per rule (`APP_CHECK_BACKOFF_CAP`) while it keeps probing, so the
+alert is the place to see it is waiting rather than stuck.
+
 ### Wedged dependents — escalation with the runbook attached
 
 Most remediation failures are transient and the next loop's retry clears them. But
