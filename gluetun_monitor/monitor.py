@@ -118,6 +118,21 @@ class _WedgeTrack:
     body: str = ""  # last escalation-alert body, re-reported on skipped loops
 
 
+@dataclass(slots=True)
+class _AppBackoff:
+    """Per-rule restart-trigger backoff for a persistent app-check breach (#223).
+
+    Keyed by ``AppCheckRule.key`` and held in RAM only (never persisted). Created
+    when a gluetun restart's re-verify still shows the rule failing; dropped when
+    the rule passes a probe or is removed. ``skip_remaining`` counts the held loops
+    left before the rule may trigger another restart; probing never stops.
+    """
+
+    consecutive: int = 0  # gluetun restarts after which this rule still failed
+    backoff_loops: int = 0  # current hold window, in loops
+    skip_remaining: int = 0  # held loops left in the open window
+
+
 def _fmt_reach(host: str, r: DnsResult) -> str:
     """Bare reach detail: ``<host> (<why>) [<tool>]`` (tool omitted if unknown)."""
     tool = f" [{r.tool}]" if r.tool else ""
@@ -229,6 +244,9 @@ class Monitor:
         # its own consecutive-failure streak independently.
         self.app_check_failures = Counter()
         self._app_check_rules: list[AppCheckRule] = []
+        # Per-rule restart-trigger backoff (#223, ADR-0018 amendment). In-memory
+        # only, like every other counter here: a monitor restart clears it.
+        self._app_backoff: dict[str, _AppBackoff] = {}
         # Rule keys that crossed their threshold in the LAST check_dependent_app()
         # call — the stable ids the gluetun-unrecovered hold keys on (#223); the
         # returned attribution strings are for humans only.
@@ -592,6 +610,7 @@ class Monitor:
             # removed site's failure counter is discarded in check_gluetun_sites).
             for key in removed:
                 self.app_check_failures.discard(key)
+                self._app_backoff.pop(key, None)
                 self._app_check_no_match_streak.pop(key, None)
                 self._warned_app_check_no_match.discard(key)
                 self._warned_app_check_match_timeout.discard(key)
@@ -698,7 +717,9 @@ class Monitor:
             return True, f"{name}: {detail}"
         return False, ""
 
-    def check_dependent_app(self, dependents: list[str], *, settle: bool = False) -> list[str]:
+    def check_dependent_app(
+        self, dependents: list[str], *, settle: bool = False, hold: bool = True
+    ) -> list[str]:
         """Evaluate every ``app-checks.conf`` rule against the current dependent
         set. Returns attribution strings for rules that just crossed their
         consecutive-failure threshold — folded by the caller into the same
@@ -711,6 +732,12 @@ class Monitor:
         misconfiguration (a typo'd regex), so it gets one deduped WARN, mirroring
         ``_warned_missing``'s treatment of a ``DEPENDENT_CONTAINERS`` entry that
         never resolves to a running container.
+
+        ``hold`` applies the per-rule restart backoff (#223): a rule at its
+        threshold inside an open backoff window is logged and left out of the
+        returned list, so it does not trigger a restart. The post-restart re-verify
+        passes ``hold=False`` — backoff gates only whether a restart is triggered,
+        never whether recovery is verified.
         """
         breached: list[str] = []
         self._last_app_breached_keys = []
@@ -742,11 +769,73 @@ class Monitor:
             if failed:
                 count = self.app_check_failures.fail(rule.key)
                 if count >= threshold:
+                    bo = self._app_backoff.get(rule.key) if hold else None
+                    if bo is not None and bo.skip_remaining > 0:
+                        bo.skip_remaining -= 1
+                        self.log.debug(
+                            f"app-check[{rule.pattern_str}] held: backoff window open, "
+                            f"{bo.skip_remaining} more loop(s) before the next gluetun "
+                            f"restart for this rule ({detail}); probes continue"
+                        )
+                        continue
                     breached.append(f"app-check[{rule.pattern_str}] ({detail})")
                     self._last_app_breached_keys.append(rule.key)
             else:
                 self.app_check_failures.reset(rule.key)
+                if self._app_backoff.pop(rule.key, None) is not None:
+                    self.log.info(
+                        f"app-check[{rule.pattern_str}] passing again; restart backoff reset"
+                    )
         return breached
+
+    def _backoff_minutes(self, loops: int) -> int:
+        """``loops`` expressed as whole minutes (min 1) for log and alert text."""
+        return max(1, (loops * self.config.check_interval + 30) // 60)  # round half up
+
+    def _note_app_restart_failed(self, keys: list[str]) -> None:
+        """A gluetun restart's re-verify still shows these rules failing: grow
+        each one's hold window (ADR-0016 formula) so the next restart for it waits
+        (#223). A no-op with ``APP_CHECK_BACKOFF_CAP=0`` — exactly today's cadence.
+        """
+        cap = self.config.app_check_backoff_cap
+        if cap <= 0:
+            return
+        rules = {r.key: r for r in self._app_check_rules}
+        for key in keys:
+            bo = self._app_backoff.setdefault(key, _AppBackoff())
+            bo.consecutive += 1
+            bo.backoff_loops = next_backoff_loops(
+                bo.backoff_loops, cap, self.config.check_interval
+            )
+            bo.skip_remaining = bo.backoff_loops
+            rule = rules.get(key)
+            label = rule.pattern_str if rule is not None else key
+            nxt = bo.backoff_loops + 1
+            self.log.warn(
+                f"app-check[{label}] still failing after {bo.consecutive} restart(s); "
+                f"backing off - next gluetun restart for this rule in {nxt} loops "
+                f"(~{self._backoff_minutes(nxt)} min); probes continue"
+            )
+
+    def _backoff_note(self, keys: set[str] | list[str]) -> str:
+        """Alert-body sentence naming the next restart attempt for backed-off rules
+        (stable for the whole window, so a re-report does not churn the body).
+        """
+        rules = {r.key: r for r in self._app_check_rules}
+        parts = []
+        for key in sorted(keys):
+            bo = self._app_backoff.get(key)
+            if bo is None:
+                continue
+            rule = rules.get(key)
+            label = rule.pattern_str if rule is not None else key
+            nxt = bo.backoff_loops + 1
+            parts.append(
+                f"app-check[{label}]: next gluetun restart for this rule in about "
+                f"{nxt} loops (~{self._backoff_minutes(nxt)} min), after {bo.consecutive} "
+                f"restart(s) that did not clear it"
+            )
+        return (" Restart backoff - " + "; ".join(parts) + ".") if parts else ""
 
     # ----- dependent phase (nodes 6-19) -----
 
@@ -1491,7 +1580,11 @@ class Monitor:
         # restart — declaring "recovered" there would be exactly the fake-green
         # Tenet 7 forbids (ADR-0018). Skipped when gluetun itself is unprobeable
         # below: nothing else is evaluated on that path either.
-        reverify_app_breached = [] if reverify.unprobeable else self.check_dependent_app(dependents_now, settle=True)
+        reverify_app_breached = (
+            []
+            if reverify.unprobeable
+            else self.check_dependent_app(dependents_now, settle=True, hold=False)
+        )
         reverify_app_keys = [] if reverify.unprobeable else list(self._last_app_breached_keys)
         if reverify.unprobeable:
             # We restarted, but now nothing can be probed — we do NOT know whether it
@@ -1516,6 +1609,9 @@ class Monitor:
             self._save_stats()
             return
         reverify_breached = reverify.breached + reverify_app_breached
+        # A restart whose re-verify still shows a rule failing is what grows that
+        # rule's backoff — whichever breach (root or rule) triggered the restart (#223).
+        self._note_app_restart_failed(reverify_app_keys)
         # Restart effectiveness: did each root site that triggered this restart
         # recover? (Scoped to check.breached — see the stats note above.)
         still = set(reverify.breached)
@@ -1528,12 +1624,17 @@ class Monitor:
                 "attention",
                 f"gluetun cannot recover ({self.config.gluetun_container})",
                 f"Restarted {self.config.gluetun_container} but it's still failing: "
-                f"{', '.join(reverify_breached)} — manual intervention may be required.",
+                f"{', '.join(reverify_breached)} — manual intervention may be required."
+                f"{self._backoff_note(reverify_app_keys)}",
             )
             # #106: hold until these clear (stable ids, #223)
             self._unrecovered_sites = set(reverify.breached) | set(reverify_app_keys)
             self.site_failures.reset_all()
-            self.app_check_failures.reset_all()  # in-memory only (ADR-0006 Tenet 9) — same posture
+            # A rule now in backoff keeps its counter, so it is still at threshold when
+            # its window closes and restarts in the first loop after (#223).
+            self.app_check_failures.reset_all(
+                keep=[k for k in reverify_app_keys if k in self._app_backoff]
+            )  # in-memory only (ADR-0006 Tenet 9) — same posture
             self.alerts.mark_incomplete()  # dependents left untouched = unevaluated (#74)
             self._save_stats()  # persist restart-outcome attribution before the early return (#88)
             return
@@ -1581,7 +1682,8 @@ class Monitor:
                 "attention",
                 f"gluetun cannot recover ({self.config.gluetun_container})",
                 f"Restarted {self.config.gluetun_container} but it's still failing: "
-                f"{', '.join(sorted(remaining))} — manual intervention may be required.",
+                f"{', '.join(sorted(remaining))} — manual intervention may be required."
+                f"{self._backoff_note(remaining)}",
             )
         else:
             # The sites that triggered it are passing again → observed recovery.

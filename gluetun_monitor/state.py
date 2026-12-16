@@ -1,13 +1,15 @@
 """In-memory state: consecutive-failure counters and state-machine enums.
 
 Counters are consecutive and reset on any pass; nothing is persisted and there
-is no backoff/circuit-breaker (ADR-0006, Tenet 9 / ROC): recovery is cheap and
-non-destructive, so we re-evaluate every loop rather than carry fragile state.
-A monitor restart zeroes everything.
+is no general backoff/circuit-breaker (ADR-0006, Tenet 9 / ROC): recovery is cheap
+and non-destructive, so we re-evaluate every loop rather than carry fragile state.
+The two bounded exceptions (ADR-0016, ADR-0018) keep their own in-memory state in
+monitor.py. A monitor restart zeroes everything.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from enum import Enum, auto
 
 
@@ -52,7 +54,11 @@ class Counter:
         """
         self._counts.pop(key, None)
 
-    def reset_all(self) -> None:
-        """Zero every counter (post-recovery, per v1.x ``handle_failure``)."""
+    def reset_all(self, keep: Iterable[str] = ()) -> None:
+        """Zero every counter (post-recovery, per v1.x ``handle_failure``), except
+        those in ``keep`` (a rule backing off keeps counting, #223).
+        """
+        kept = set(keep)
         for key in self._counts:
-            self._counts[key] = 0
+            if key not in kept:
+                self._counts[key] = 0
