@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.0](https://github.com/csmarshall/gluetun-monitor/compare/v2.8.0...v2.9.0) (2026-12-17)
+
+
+### Added
+
+* **monitor:** back off gluetun restarts caused by a persistent app-check breach ([#223](https://github.com/csmarshall/gluetun-monitor/issues/223)) ([#226](https://github.com/csmarshall/gluetun-monitor/issues/226)) ([6ee0dea](https://github.com/csmarshall/gluetun-monitor/commit/6ee0dea43164e56c8b76c4949b651b857493246e))
+
+
+### Fixed
+
+* **monitor:** hold gluetun-unrecovered while an app-check rule is still failing ([#223](https://github.com/csmarshall/gluetun-monitor/issues/223)) ([#224](https://github.com/csmarshall/gluetun-monitor/issues/224)) ([4b2eec3](https://github.com/csmarshall/gluetun-monitor/commit/4b2eec39098c362501c455c656a572c0664438b2))
+
 ## [2.8.0](https://github.com/csmarshall/gluetun-monitor/compare/v2.7.5...v2.8.0) (2026-12-16)
 
 
