@@ -183,6 +183,11 @@ class Config:
     # after gluetun comes back, so the re-verify retries once per CHECK_INTERVAL
     # for up to this many seconds before declaring "still failing". 0 = no window.
     app_check_settle_seconds: int = 180
+    # Ceiling (seconds) for the per-rule doubling backoff on the gluetun-restart
+    # TRIGGER when a persistent app-check breach survives a restart (ADR-0018
+    # amendment, ADR-0016 formula). Probes and re-verify are unaffected; a root-site
+    # breach always restarts. 0 = no backoff (restart every threshold loops, as before).
+    app_check_backoff_cap: int = 3600
 
     # --- Opt-in notification layer (issue #22, ADR-0010) ---
     # Comma-separated Apprise URLs (ntfy/Discord/Telegram/email/webhook/…).
@@ -303,6 +308,7 @@ class Config:
                 "DEPENDENT_APP_CHECK_FAILURES", fail_threshold, errors, minimum=1
             ),
             app_check_settle_seconds=_env_int("APP_CHECK_SETTLE_SECONDS", 180, errors, minimum=0),
+            app_check_backoff_cap=_env_int("APP_CHECK_BACKOFF_CAP", 3600, errors, minimum=0),
             apprise_urls=tuple(
                 u.strip() for u in os.environ.get("APPRISE_URLS", "").split(",") if u.strip()
             ),

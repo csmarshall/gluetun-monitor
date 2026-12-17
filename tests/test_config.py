@@ -112,3 +112,25 @@ def test_absurd_global_timeout_is_capped(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_absurd_global_tries_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WGET_TRIES", "100000")
     assert any("WGET_TRIES" in e and "5" in e for e in Config.from_env().errors)
+
+
+def test_app_check_backoff_cap_default_is_one_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APP_CHECK_BACKOFF_CAP", raising=False)
+    c = Config.from_env()
+    assert c.app_check_backoff_cap == 3600
+    assert not c.errors
+
+
+def test_app_check_backoff_cap_zero_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_CHECK_BACKOFF_CAP", "0")
+    c = Config.from_env()
+    assert c.app_check_backoff_cap == 0
+    assert not c.errors
+
+
+@pytest.mark.parametrize("raw", ["-1", "soon", "1.5"])
+def test_app_check_backoff_cap_bad_value_is_fatal(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("APP_CHECK_BACKOFF_CAP", raw)
+    assert any("APP_CHECK_BACKOFF_CAP" in e for e in Config.from_env().errors)

@@ -36,6 +36,7 @@ timeout model fits together. For a runnable starting point see
 | `DEPENDENT_ADVISORY_MIN_REMEDIATIONS` | `5` | Remediations of one dependent in the window before it's flagged as flapping |
 | [`APP_CHECKS_FILE`](#app-checks--per-dependent-http-status-checks) | `/config/app-checks.conf` | Optional rule file: `<container-name-regex> <url>[\|match=<regex>]` per line, checked from inside matching dependents. A 4xx/5xx (or no response), or a body that misses `match=`, gates a Gluetun restart. Off by default (missing file = no-op) |
 | `APP_CHECK_SETTLE_SECONDS` | `180` | Post-restart re-verify window for app-check rules that have `\|match=`: retried once per `CHECK_INTERVAL` for up to this long before "still failing". `0` disables the window |
+| `APP_CHECK_BACKOFF_CAP` | `3600` | Ceiling (seconds) for the per-rule doubling backoff on restarting gluetun again for an app-check rule that is still failing after a restart. Probes, re-verify and root-site restarts are unaffected. `0` = no backoff (restart every threshold loops, as before) |
 | [`DEPENDENT_APP_CHECK_FAILURES`](#app-checks--per-dependent-http-status-checks) | *(= `FAIL_THRESHOLD`)* | Consecutive-loop failures before an app-check rule gates a restart; overridable per rule with `\|failures=N` |
 | `AUTO_RECREATE` | `1` | Recreate a dependent stranded by a Gluetun recreate (id changed). Set `0` to disable → such a dependent is reported FAILED instead |
 | `DNS_WAIT_TIMEOUT` | `30` | Max seconds to wait for Gluetun DNS to stabilize after a restart |
@@ -153,6 +154,7 @@ Uses `wget --spider` which only fetches headers (no response body downloaded).
 | `NOTIFY_TIMEOUT` | `10` | per-send | max wait for one (off-thread) notification send | — |
 | `NOTIFY_REPEAT_INTERVAL` | `0` | alert cadence | reminder cadence for an ongoing problem (`0` = announce once) | — |
 | `WEDGE_BACKOFF_CAP` | `600` | retry backoff | ceiling for the doubling remediation-retry delay on a wedged dependent (`0` = no backoff) | — |
+| `APP_CHECK_BACKOFF_CAP` | `3600` | restart backoff | ceiling for the doubling hold on re-restarting gluetun for an app-check rule that a restart did not clear (`0` = no backoff) | — |
 
 (The Docker API client timeout isn't a separate knob — it's derived as
 `max(TIMEOUT × 2, 60)`.)
@@ -485,6 +487,20 @@ running dependent whose name matches:
     service behind it (a client renegotiating its forwarded port, say) usually
     comes back a little after the tunnel does. Rules without `match=` re-verify
     exactly as before.
+- **A breach a restart cannot cure backs off.** If a restart's re-verify still
+  shows a rule failing, that rule is held for a window that doubles with each such
+  restart (starting at the rule's own failure threshold, at least 2 loops, and
+  capped at `APP_CHECK_BACKOFF_CAP`, default 3600 s; never shorter than the
+  threshold, so it cannot restart more often than with the backoff off),
+  and restarts gluetun again in the first loop after the window if it is still
+  failing. Probing, the dependent phase and the re-verify carry on as usual, so a
+  rule that passes again resets its backoff and a restart is never reported
+  recovered while the rule fails. A root-site breach always restarts. Applies to
+  every rule, with or without `match=`; `APP_CHECK_BACKOFF_CAP=0` restores the
+  restart-every-threshold-loops cadence. The state is in memory only: restart the
+  monitor to clear it (at most one immediate extra restart follows). The backoff
+  follows the rule's identity (regex, URL and `match=`), so editing any of them
+  starts it clean, as it does the failure streak.
 - **A rule that just crossed its consecutive-failure threshold restarts
   gluetun** through the exact same path a root-site breach does — one restart
   mechanism, one re-verify, one notification, whichever triggered it. The restart
