@@ -253,7 +253,7 @@ jobs:
             -v /var/run/docker.sock:/var/run/docker.sock:ro \
             -e CONTAINERS=1 -e POST=1 -e EXEC=1 \
             --network test-docker-proxy \
-            tecnativa/docker-socket-proxy@sha256:2cfd6b651b35e7721f16a1c7920e2892ba1d24f534c66395881e3777b6335774
+            tecnativa/docker-socket-proxy@sha256:db498882be4d6725fecebfe4654e69738ace919c783702d7116dd650aeeda57a
 
           # Wait for proxy to be ready
           sleep 3
