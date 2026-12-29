@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.1](https://github.com/csmarshall/gluetun-monitor/compare/v2.9.0...v2.9.1) (2026-12-29)
+
+
+### Fixed
+
+* **deps:** rebuild on updated python:3.14-slim base (sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0) ([6f5762f](https://github.com/csmarshall/gluetun-monitor/commit/6f5762f318f0bda5e8090a693e5a960da4b1c0af))
+* **deps:** rebuild on updated python:3.14-slim base (sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76) ([9536a08](https://github.com/csmarshall/gluetun-monitor/commit/9536a087998da142ea0dfa8be940ded18970e17f))
+
+
+### Dependencies
+
+* bump mypy from 2.4.1 to 2.5.0 ([#231](https://github.com/csmarshall/gluetun-monitor/issues/231)) ([2e8e20e](https://github.com/csmarshall/gluetun-monitor/commit/2e8e20e4a7335be79ea000608a5f6e36e427da22))
+* bump ruff from 0.17.7 to 0.17.8 ([#232](https://github.com/csmarshall/gluetun-monitor/issues/232)) ([a67c3ab](https://github.com/csmarshall/gluetun-monitor/commit/a67c3abc1d45ef22f01e8941839414a4b67e2b28))
+
+
+### CI / tooling
+
+* bump googleapis/release-please-action from 5.0.2 to 5.0.3 ([#230](https://github.com/csmarshall/gluetun-monitor/issues/230)) ([a1cc019](https://github.com/csmarshall/gluetun-monitor/commit/a1cc019744fe87012b5a7c1d7d40e8701e06794b))
+* bump googleapis/release-please-action from 5.0.3 to 5.0.4 ([#234](https://github.com/csmarshall/gluetun-monitor/issues/234)) ([b85ba75](https://github.com/csmarshall/gluetun-monitor/commit/b85ba7501442505361af42ec3efd76d353154a66))
+
 ## [2.9.0](https://github.com/csmarshall/gluetun-monitor/compare/v2.8.0...v2.9.0) (2026-12-17)
 
 
